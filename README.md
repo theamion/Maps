@@ -324,6 +324,43 @@ its own small fixed-position SVG, not part of the zoomable `#stage`, so it
 stays a constant, legible size and never blocks map panning/zooming
 (`pointer-events:none`) regardless of the map's own zoom level.
 
+### City names (Kaart only)
+
+The `City Labels` sheet holds purely decorative city names (City ID, Name,
+Latitude, Longitude, Tier, Notes). They aren't tied to any segment. Each
+appears as a small dot with the name in italic serif, in a muted brown;
+`Large` cities are bigger and in small caps. Settings: `CITY_FONT`,
+`CITY_COLOUR`.
+
+- A city starts at its real position and then moves along with its 4 nearest
+  junctions (their average shift, weighted by distance). That way it stays on
+  the same side of the roads as in reality, even though the schematic layout
+  moved them.
+- City names are placed after every functional label, so they never push one
+  aside. A name that can't sit within about 2.5 lines of its dot is left out.
+- They have their own toggle in Weergave (🏛 Steden, on by default) and are
+  always included in the print version.
+
+### Landscape layer (Kaart only)
+
+A decorative background in a hand-drawn touring-map style: parchment paper,
+a double frame, a compass rose, and the landscape from the Junctions sheet's
+`Landcover` (open/bos), `Bergachtig` (geen/midden/hoog) and `Stedelijk`
+(geen/laag/midden/hoog) columns.
+
+- **Forest:** junctions marked `bos` that lie close together
+  (`TERRAIN_LINK`) form one soft green area with small triangle trees.
+- **Mountains:** hachured peaks, taller and denser for `hoog` than for
+  `midden`.
+- **Towns:** a hatched blot around each urban junction, sized by level, with
+  a few building blocks. Neighbouring blots merge.
+- Trees, peaks and buildings keep clear of roads (`TERRAIN_ROAD_CLEAR`) and
+  junctions (`TERRAIN_JUNCTION_CLEAR`), so names stay readable.
+- Everything is seeded per area, so the same data always draws the same map.
+- A wobble filter (SVG turbulence and displacement) gives the hand-drawn look.
+  It is heavy to render, so on the interactive Kaart the layer is **off by
+  default** (⛰ Landschap in Weergave). It is always on in the print version.
+
 ### Tabs and view options
 
 The top bar has three tabs:
