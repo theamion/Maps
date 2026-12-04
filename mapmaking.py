@@ -3083,7 +3083,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
 
 # ------------------------------------------------------------- generate ---
 
-def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_hierarchies=None, tube_angles=None):
+def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_hierarchies=None, tube_angles=None,
+                    landscape=True):
     """Shared setup for the geography-preserving map: projects junctions,
     builds roads/points/borders, and renders the SVG. Returns a dict
     consumed by build_map() (interactive HTML) and build_print_svg()
@@ -3105,8 +3106,10 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
     points = load_points_v2(wb, junctions)
     pois = load_pois(wb, junctions, {s['edge_id']: (s['from'], s['to']) for s in segments})
     regions = load_natural_regions(wb)
-    cities = load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat)
-    terrain = load_terrain(wb)
+    # the decorative landscape layer (terrain + city names); the print
+    # version leaves it out (landscape=False)
+    cities = load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat) if landscape else []
+    terrain = load_terrain(wb) if landscape else {}
 
     # river positions: project River Junctions geographically the same way,
     # snap bridge-point positions from the already-built road polylines
@@ -3203,7 +3206,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
 # levels - everything that would ever be shown on screen should be on the page.
 PAPER_SIZES_MM = {'A0': (841, 1189), 'A1': (594, 841), 'A2': (420, 594), 'A3': (297, 420)}
 PRINT_FORCE_VISIBLE_CSS = (
-    '.zoom-point-label, .brand-badge, .poi, .bridge-label, .city, .terrain,'
+    '.zoom-point-label, .brand-badge, .poi, .bridge-label,'
     ' .marker-tier-1, .marker-tier-2, .marker-tier-3, .marker-tier-4 { display: block; }'
     ' .debug-label, .bridge-length-label, .dist-label { display: none; }'
 )
@@ -3216,7 +3219,7 @@ def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
     the drawing itself (not a floating HTML overlay), sized to the given ISO
     paper size (physical mm) so it prints, or converts to PDF, at that exact
     size with the full map visible at once - like a traditional printed map."""
-    core = _build_map_core(xlsx_path, title, tube_style_hierarchies, tube_angles)
+    core = _build_map_core(xlsx_path, title, tube_style_hierarchies, tube_angles, landscape=False)
     width, height = core['width'], core['height']
 
     pw_mm, ph_mm = PAPER_SIZES_MM[paper]

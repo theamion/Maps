@@ -36,7 +36,7 @@ https://github.com/theamion/Maps.
 A git hook in `githooks/pre-commit` runs `mapmaking.py` before every commit on
 `main` and adds the fresh `holidays.html` to that commit, together with the
 printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (A1
-portrait, landscape layer included). The page links to both under
+portrait, without the landscape layer). The page links to both under
 **Weergave → Downloaden**, and they are published at
 https://theamion.github.io/Maps/holidays-kaart.pdf and
 https://theamion.github.io/Maps/holidays-kaart.svg. The PDF records its own
@@ -349,7 +349,8 @@ appears as a small dot with the name in italic serif, in a muted brown;
 - City names are placed after every functional label, so they never push one
   aside. A name that can't sit within about 2.5 lines of its dot is left out.
 - They belong to the landscape layer and share its toggle (⛰ Landschap,
-  off by default). They are always included in the print version.
+  off by default). Like the rest of that layer, they are not in the print
+  version.
 
 ### Landscape layer (Kaart only)
 
@@ -369,8 +370,8 @@ a double frame, a compass rose, and the landscape from the Junctions sheet's
 - Everything is seeded per area, so the same data always draws the same map.
 - A wobble filter (SVG turbulence and displacement) gives the hand-drawn look.
   It is heavy to render, so on the interactive Kaart the layer is **off by
-  default** (⛰ Landschap in Weergave, which also shows the city names). It is
-  always on in the print version.
+  default** (⛰ Landschap in Weergave, which also shows the city names). The
+  print version (PDF/SVG) leaves the whole layer out.
 
 ### Tabs and view options
 
