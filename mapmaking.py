@@ -3302,12 +3302,10 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
   .poi {{ display:none; }}
   #stage.pois-on .poi {{ display:block; }}
   .poi-name {{ font-weight:bold; }}
-  /* decorative city names: own toggle, on by default */
-  .city {{ display:none; }}
-  #stage.cities-on .city {{ display:block; }}
-  /* decorative terrain layer: own toggle, off by default (heavy filters) */
-  .terrain {{ display:none; }}
-  #stage.terrain-on .terrain {{ display:block; }}
+  /* decorative landscape layer and city names: one toggle, off by
+     default (the layer's filters are heavy) */
+  .terrain, .city {{ display:none; }}
+  #stage.terrain-on .terrain, #stage.terrain-on .city {{ display:block; }}
 </style>
 </head><body>
 <div id="controls">
@@ -3322,12 +3320,11 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
     <button id="poiToggle" class="active" title="Bezienswaardigheden aan/uit">&#9733;</button>
     <button id="gpsToggle" title="Mijn locatie volgen">&#128205;</button>
     <button id="legendToggle" title="Legenda aan/uit">L</button>
-    <button id="cityToggle" class="active" title="Steden aan/uit">&#127963;</button>
-    <button id="terrainToggle" title="Landschap (bos, bergen, steden) aan/uit">&#9968;</button>
+    <button id="terrainToggle" title="Landschap (bos, bergen, steden en stadsnamen) aan/uit">&#9968;</button>
   </div>
 </div>
 {legend_html}
-<div id="wrap"><div id="stage" class="pois-on distances-on cities-on">{svg}</div></div>
+<div id="wrap"><div id="stage" class="pois-on distances-on">{svg}</div></div>
 <script>
 (function() {{
   const wrap = document.getElementById('wrap');
@@ -3543,10 +3540,6 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
 
   document.getElementById('terrainToggle').onclick = function() {{
     stage.classList.toggle('terrain-on');
-    this.classList.toggle('active');
-  }};
-  document.getElementById('cityToggle').onclick = function() {{
-    stage.classList.toggle('cities-on');
     this.classList.toggle('active');
   }};
   document.getElementById('legendToggle').onclick = function() {{
@@ -5130,7 +5123,7 @@ def build_graph_page(xlsx_path=DEFAULT_XLSX, start_name=DEFAULT_FROM,
 # Part 3: one page, two tabs
 # =====================================================================
 
-def combine_pages(map_html, routes, map_tab, page_title):
+def combine_pages(map_html, routes, map_tab, page_title, downloads=()):
     """The map and every route diagram as separate documents in one file,
     each in its own iframe (srcdoc), so their ids, styles and scripts can't
     collide. All frames keep their full size (hidden with visibility, not
@@ -5165,7 +5158,10 @@ def combine_pages(map_html, routes, map_tab, page_title):
                       '    <label for="routeSelect" class="lbl">Routes</label>\n'
                       '    <select id="routeSelect" aria-label="Kies een route">\n'
                       + route_options + '\n    </select>\n  </div>')
+    # downloads: (label, relative url) pairs, listed at the bottom of Weergave
+    downloads_json = json.dumps([{'label': l, 'href': h} for l, h in downloads]).replace('</', '<\\/')
     return (COMBINED_PAGE_TEMPLATE
+            .replace('@@DOWNLOADS@@', downloads_json)
             .replace('@@TITLE@@', esc(page_title))
             .replace('@@MAP_TAB@@', esc(map_tab))
             .replace('@@ROUTES_TAB@@', routes_tab)
@@ -5213,6 +5209,11 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
                  border:0; border-bottom:1px solid #eef0f4; background:#fff; color:#1B3A6B; font-size:15px;
                  text-align:left; cursor:pointer; font-family:inherit; }
   .menu button:last-child { border-bottom:0; }
+  .menu h2.show { display:block; margin:0; padding:10px 14px 4px; font-size:12px; font-weight:600;
+                  color:#6A7890; text-transform:uppercase; letter-spacing:.04em; border-top:1px solid #dfe4ec; }
+  .menu a.dl { display:flex; align-items:center; min-height:44px; padding:0 14px; color:#1B3A6B;
+               font-size:15px; text-decoration:none; border-bottom:1px solid #eef0f4; }
+  body.mobile .menu a.dl { min-height:52px; font-size:17px; padding:0 18px; }
   .menu button .mark { width:18px; flex:0 0 18px; text-align:center; font-weight:700; color:#2C6BD1; }
   .menu button .sym { min-width:24px; text-align:center; color:#555; }
   .menu button.on { background:#EEF3FB; }
@@ -5337,6 +5338,8 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
       return Array.from(d.querySelectorAll('#controls button')).filter(b => b.id !== 'controlsToggle');
     } catch (e) { return []; }
   }
+  // the printable map (PDF/SVG), published next to this page
+  const DOWNLOADS = @@DOWNLOADS@@;
   function buildViewMenu() {
     viewMenu.innerHTML = '';
     heading(viewMenu, 'Weergave');
@@ -5348,6 +5351,20 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
         setTimeout(buildViewMenu, 0);   // states and titles may have changed
       });
     });
+    if (DOWNLOADS.length) {
+      heading(viewMenu, 'Downloaden');
+      viewMenu.lastChild.classList.add('show');
+      DOWNLOADS.forEach(d => {
+        const a = document.createElement('a');
+        a.href = d.href;
+        a.setAttribute('download', '');
+        a.setAttribute('role', 'menuitem');
+        a.className = 'dl';
+        a.textContent = '\u2B07  ' + d.label;
+        a.addEventListener('click', () => setTimeout(closeMenus, 0));
+        viewMenu.appendChild(a);
+      });
+    }
   }
   // Routes on a phone: every route as a big row
   function buildRouteMenu() {
@@ -5485,7 +5502,12 @@ def main():
         routes.append((graph_stats['title'], graph_html))
         route_stats.append(graph_stats)
 
-    page = combine_pages(map_html, routes, map_tab='Kaart', page_title=args.map_title)
+    out_dir = os.path.dirname(os.path.abspath(args.output))
+    downloads = []
+    for label, path in ((f'Kaart als PDF ({args.print_paper})', args.print_pdf), ('Kaart als SVG', args.print_svg)):
+        if path and os.path.dirname(os.path.abspath(path)) == out_dir:
+            downloads.append((label, os.path.basename(path)))
+    page = combine_pages(map_html, routes, map_tab='Kaart', page_title=args.map_title, downloads=downloads)
     with open(args.output, 'w', encoding='utf-8') as f:
         f.write(page)
 

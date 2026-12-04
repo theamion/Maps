@@ -1,16 +1,30 @@
 #!/bin/sh
-# Rebuilds holidays.html with mapmaking.py before every commit on main and
-# adds it to that commit, so each push to main publishes the current map on
-# GitHub Pages. Enabled with:  git config core.hooksPath githooks
+# Rebuilds holidays.html with mapmaking.py before every commit on main, plus
+# the printable map (holidays-kaart.svg and holidays-kaart.pdf, A1 portrait,
+# linked from the page's Weergave menu), and adds them to that commit, so
+# each push to main publishes the current map on GitHub Pages.
+# Enabled with:  git config core.hooksPath githooks
 # Skip it once with:           git commit --no-verify
 
 branch=$(git symbolic-ref --short HEAD 2>/dev/null)
 [ "$branch" = "main" ] || exit 0
 
 root=$(git rev-parse --show-toplevel)
-echo "pre-commit: rebuilding holidays.html ..."
-if ! python3 "$root/mapmaking.py" --output "$root/holidays.html" > /dev/null; then
+echo "pre-commit: rebuilding holidays.html and the printable map (a few minutes) ..."
+if ! python3 "$root/mapmaking.py" --output "$root/holidays.html" \
+        --print-svg "$root/holidays-kaart.svg" --print-pdf "$root/holidays-kaart.pdf" \
+        --print-paper A1 --print-orientation portrait > /dev/null; then
     echo "pre-commit: mapmaking.py failed, commit stopped (use --no-verify to commit without the page)." >&2
     exit 1
 fi
-git add "$root/holidays.html"
+
+# the PDF carries its creation time, so it differs on every build; only keep
+# a new one when the map itself (the SVG) changed, to avoid committing a
+# fresh multi-MB file each time
+if git cat-file -e HEAD:holidays-kaart.svg 2>/dev/null \
+        && git diff --quiet HEAD -- "$root/holidays-kaart.svg" \
+        && git cat-file -e HEAD:holidays-kaart.pdf 2>/dev/null; then
+    git checkout HEAD -- "$root/holidays-kaart.pdf"
+fi
+
+git add "$root/holidays.html" "$root/holidays-kaart.svg" "$root/holidays-kaart.pdf"

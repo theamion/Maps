@@ -37,6 +37,11 @@
                  border:0; border-bottom:1px solid #eef0f4; background:#fff; color:#1B3A6B; font-size:15px;
                  text-align:left; cursor:pointer; font-family:inherit; }
   .menu button:last-child { border-bottom:0; }
+  .menu h2.show { display:block; margin:0; padding:10px 14px 4px; font-size:12px; font-weight:600;
+                  color:#6A7890; text-transform:uppercase; letter-spacing:.04em; border-top:1px solid #dfe4ec; }
+  .menu a.dl { display:flex; align-items:center; min-height:44px; padding:0 14px; color:#1B3A6B;
+               font-size:15px; text-decoration:none; border-bottom:1px solid #eef0f4; }
+  body.mobile .menu a.dl { min-height:52px; font-size:17px; padding:0 18px; }
   .menu button .mark { width:18px; flex:0 0 18px; text-align:center; font-weight:700; color:#2C6BD1; }
   .menu button .sym { min-width:24px; text-align:center; color:#555; }
   .menu button.on { background:#EEF3FB; }
@@ -138,12 +143,10 @@
   .poi { display:none; }
   #stage.pois-on .poi { display:block; }
   .poi-name { font-weight:bold; }
-  /* decorative city names: own toggle, on by default */
-  .city { display:none; }
-  #stage.cities-on .city { display:block; }
-  /* decorative terrain layer: own toggle, off by default (heavy filters) */
-  .terrain { display:none; }
-  #stage.terrain-on .terrain { display:block; }
+  /* decorative landscape layer and city names: one toggle, off by
+     default (the layer&#x27;s filters are heavy) */
+  .terrain, .city { display:none; }
+  #stage.terrain-on .terrain, #stage.terrain-on .city { display:block; }
 &lt;/style&gt;
 &lt;/head&gt;&lt;body&gt;
 &lt;div id=&quot;controls&quot;&gt;
@@ -158,8 +161,7 @@
     &lt;button id=&quot;poiToggle&quot; class=&quot;active&quot; title=&quot;Bezienswaardigheden aan/uit&quot;&gt;&amp;#9733;&lt;/button&gt;
     &lt;button id=&quot;gpsToggle&quot; title=&quot;Mijn locatie volgen&quot;&gt;&amp;#128205;&lt;/button&gt;
     &lt;button id=&quot;legendToggle&quot; title=&quot;Legenda aan/uit&quot;&gt;L&lt;/button&gt;
-    &lt;button id=&quot;cityToggle&quot; class=&quot;active&quot; title=&quot;Steden aan/uit&quot;&gt;&amp;#127963;&lt;/button&gt;
-    &lt;button id=&quot;terrainToggle&quot; title=&quot;Landschap (bos, bergen, steden) aan/uit&quot;&gt;&amp;#9968;&lt;/button&gt;
+    &lt;button id=&quot;terrainToggle&quot; title=&quot;Landschap (bos, bergen, steden en stadsnamen) aan/uit&quot;&gt;&amp;#9968;&lt;/button&gt;
   &lt;/div&gt;
 &lt;/div&gt;
 &lt;div id=&quot;legendPanel&quot;&gt;
@@ -171,7 +173,7 @@
 &lt;circle cx=&quot;0.0&quot; cy=&quot;0.0&quot; r=&quot;8.0&quot; fill=&quot;none&quot; stroke=&quot;#1A1A18&quot; stroke-width=&quot;2.9&quot;/&gt;&lt;/g&gt;&lt;text x=&quot;32&quot; y=&quot;17.0&quot; font-size=&quot;12&quot; fill=&quot;#2C2C2A&quot;&gt;Grensovergang&lt;/text&gt;&lt;/g&gt;&lt;g transform=&quot;translate(0 294)&quot;&gt;&lt;g transform=&quot;translate(15 13.0)&quot;&gt;&lt;line x1=&quot;-9&quot; y1=&quot;0&quot; x2=&quot;9&quot; y2=&quot;0&quot; stroke=&quot;#639922&quot; stroke-width=&quot;4&quot; stroke-linecap=&quot;round&quot;/&gt;&lt;/g&gt;&lt;text x=&quot;32&quot; y=&quot;17.0&quot; font-size=&quot;12&quot; fill=&quot;#2C2C2A&quot;&gt;Weg (kleur per wegnummer)&lt;/text&gt;&lt;/g&gt;&lt;g transform=&quot;translate(0 320)&quot;&gt;&lt;g transform=&quot;translate(15 13.0)&quot;&gt;&lt;rect x=&quot;-9&quot; y=&quot;-6&quot; width=&quot;18&quot; height=&quot;13&quot; rx=&quot;6&quot; fill=&quot;#DCEBD2&quot;/&gt;&lt;path d=&quot;M -5.8 1.5 L -1.4 -3.8 L 0.3 -1.5 L 2.0 -4.8 L 5.8 1.5 Z&quot; fill=&quot;#4B7A3C&quot; opacity=&quot;0.9&quot;/&gt;&lt;/g&gt;&lt;text x=&quot;32&quot; y=&quot;17.0&quot; font-size=&quot;12&quot; fill=&quot;#2C2C2A&quot;&gt;Natuurgebied&lt;/text&gt;&lt;/g&gt;
   &lt;/svg&gt;
 &lt;/div&gt;
-&lt;div id=&quot;wrap&quot;&gt;&lt;div id=&quot;stage&quot; class=&quot;pois-on distances-on cities-on&quot;&gt;&lt;svg width=&quot;4635&quot; height=&quot;5224&quot; viewBox=&quot;0 0 4635 5224&quot; xmlns=&quot;http://www.w3.org/2000/svg&quot; font-family=&quot;Arial, sans-serif&quot;&gt;
+&lt;div id=&quot;wrap&quot;&gt;&lt;div id=&quot;stage&quot; class=&quot;pois-on distances-on&quot;&gt;&lt;svg width=&quot;4635&quot; height=&quot;5224&quot; viewBox=&quot;0 0 4635 5224&quot; xmlns=&quot;http://www.w3.org/2000/svg&quot; font-family=&quot;Arial, sans-serif&quot;&gt;
 &lt;rect x=&quot;0&quot; y=&quot;0&quot; width=&quot;4635&quot; height=&quot;5224&quot; fill=&quot;#FAFAF7&quot;/&gt;
 &lt;g class=&quot;terrain&quot;&gt;&lt;defs&gt;
 &lt;filter id=&quot;sketchy&quot; x=&quot;-10%&quot; y=&quot;-10%&quot; width=&quot;120%&quot; height=&quot;120%&quot;&gt;
@@ -4579,10 +4581,6 @@
     stage.classList.toggle(&#x27;terrain-on&#x27;);
     this.classList.toggle(&#x27;active&#x27;);
   };
-  document.getElementById(&#x27;cityToggle&#x27;).onclick = function() {
-    stage.classList.toggle(&#x27;cities-on&#x27;);
-    this.classList.toggle(&#x27;active&#x27;);
-  };
   document.getElementById(&#x27;legendToggle&#x27;).onclick = function() {
     document.getElementById(&#x27;legendPanel&#x27;).classList.toggle(&#x27;visible&#x27;);
     this.classList.toggle(&#x27;active&#x27;);
@@ -5915,6 +5913,8 @@
       return Array.from(d.querySelectorAll('#controls button')).filter(b => b.id !== 'controlsToggle');
     } catch (e) { return []; }
   }
+  // the printable map (PDF/SVG), published next to this page
+  const DOWNLOADS = [{"label": "Kaart als PDF (A1)", "href": "holidays-kaart.pdf"}, {"label": "Kaart als SVG", "href": "holidays-kaart.svg"}];
   function buildViewMenu() {
     viewMenu.innerHTML = '';
     heading(viewMenu, 'Weergave');
@@ -5926,6 +5926,20 @@
         setTimeout(buildViewMenu, 0);   // states and titles may have changed
       });
     });
+    if (DOWNLOADS.length) {
+      heading(viewMenu, 'Downloaden');
+      viewMenu.lastChild.classList.add('show');
+      DOWNLOADS.forEach(d => {
+        const a = document.createElement('a');
+        a.href = d.href;
+        a.setAttribute('download', '');
+        a.setAttribute('role', 'menuitem');
+        a.className = 'dl';
+        a.textContent = '⬇  ' + d.label;
+        a.addEventListener('click', () => setTimeout(closeMenus, 0));
+        viewMenu.appendChild(a);
+      });
+    }
   }
   // Routes on a phone: every route as a big row
   function buildRouteMenu() {

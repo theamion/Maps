@@ -34,7 +34,15 @@ The map is published with GitHub Pages at
 https://github.com/theamion/Maps.
 
 A git hook in `githooks/pre-commit` runs `mapmaking.py` before every commit on
-`main` and adds the fresh `holidays.html` to that commit. So a normal commit and
+`main` and adds the fresh `holidays.html` to that commit, together with the
+printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (A1
+portrait, landscape layer included). The page links to both under
+**Weergave → Downloaden**, and they are published at
+https://theamion.github.io/Maps/holidays-kaart.pdf and
+https://theamion.github.io/Maps/holidays-kaart.svg. The PDF records its own
+creation time, so it is only replaced when the map (the SVG) actually changed;
+otherwise every commit would add a new copy of a multi-MB file. A commit now
+takes a few minutes, because the hook builds the page and the print version. So a normal commit and
 push (also from VS Code) updates the page, usually live within a minute or two.
 
 - In a new clone, turn the hook on once with `git config core.hooksPath githooks`.
@@ -191,6 +199,8 @@ python3 mapmaking.py --print-svg kaart-A0.svg --print-paper A0   # A0 landscape 
   lengths and debug IDs are left out.
 - The legend is drawn into the bottom-left corner of the map itself.
 - `holidays.html` is still written as usual. The print options only add a file.
+  When the PDF/SVG are written next to `holidays.html`, the page links to them
+  under Weergave → Downloaden.
 - The PDF is converted from the same SVG with `cairosvg`. If you don't have it,
   write the SVG and print or convert it with another program (for example
   Inkscape).
@@ -338,8 +348,8 @@ appears as a small dot with the name in italic serif, in a muted brown;
   moved them.
 - City names are placed after every functional label, so they never push one
   aside. A name that can't sit within about 2.5 lines of its dot is left out.
-- They have their own toggle in Weergave (🏛 Steden, on by default) and are
-  always included in the print version.
+- They belong to the landscape layer and share its toggle (⛰ Landschap,
+  off by default). They are always included in the print version.
 
 ### Landscape layer (Kaart only)
 
@@ -359,7 +369,8 @@ a double frame, a compass rose, and the landscape from the Junctions sheet's
 - Everything is seeded per area, so the same data always draws the same map.
 - A wobble filter (SVG turbulence and displacement) gives the hand-drawn look.
   It is heavy to render, so on the interactive Kaart the layer is **off by
-  default** (⛰ Landschap in Weergave). It is always on in the print version.
+  default** (⛰ Landschap in Weergave, which also shows the city names). It is
+  always on in the print version.
 
 ### Tabs and view options
 
