@@ -35,8 +35,9 @@ https://github.com/theamion/Maps.
 
 A git hook in `githooks/pre-commit` runs `mapmaking.py` before every commit on
 `main` and adds the fresh `holidays.html` to that commit, together with the
-printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (A1
-portrait, without the landscape layer). The page links to both under
+printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (2A0
+portrait, 119 × 168 cm, with every bridge, tunnel, fuel-station and
+point-of-interest name and brand logo readable; without the landscape layer). The page links to both under
 **Weergave → Downloaden**, and they are published at
 https://theamion.github.io/Maps/holidays-kaart.pdf and
 https://theamion.github.io/Maps/holidays-kaart.svg. The PDF records its own
@@ -193,6 +194,14 @@ python3 mapmaking.py --print-svg kaart-A0.svg --print-paper A0   # A0 landscape 
 - The sheet has the physical paper size in millimetres (A1 = 841 × 594 mm in
   landscape), so it prints at exactly that size. The map is scaled to fit the
   sheet, keeping its proportions.
+- Text is enlarged for paper: on screen you zoom in, on paper the text itself
+  must be readable. Every map text and brand badge is drawn
+  `--print-text-scale` times larger (default `PRINT_TEXT_SCALE` = 1.9), and the
+  labels are placed at that size, so nothing overlaps. On 2A0 portrait that
+  gives point names of about 2.2 mm and junction names of about 4.4 mm. On a
+  smaller sheet, raise the scale (for example 2.6 on A0), at the cost of
+  longer leader lines in dense areas.
+- `--print-paper` accepts 2A0, A0, A1, A2 and A3.
 - There are no zoom levels on paper, so everything that appears on screen at
   some zoom level is always shown: fuel-station, bridge and tunnel names, brand
   badges, points of interest and every marker tier. Distance labels, bridge

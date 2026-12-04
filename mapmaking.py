@@ -26,6 +26,7 @@ next to this script):
 """
 import argparse
 import colorsys
+import contextlib
 import hashlib
 import heapq
 import html as html_lib
@@ -52,6 +53,10 @@ DEFAULT_OUTPUT = os.path.join(SCRIPT_DIR, 'holidays.html')
 
 POINT_FONT = 4.5          # map: point name size, in SVG units
 POINT_SUB_FONT = 3.8      # map: second line (bridge length / fuel brand)
+JUNCTION_LABEL_FONT = 9   # map: junction name size
+PRINT_TEXT_SCALE = 1.9    # print version: every map text and brand badge this much larger
+                          # (on screen you zoom in; on paper the text itself must be readable).
+                          # On 2A0 portrait this gives ~2.2 mm point names and ~4.4 mm junction names.
 BADGE_ZOOM_THRESHOLD = 4.5  # map: scale at which brand badges appear (names already show from 2.5x)
 # map: scale at which each declutter tier of bridge/tunnel/fuel MARKERS
 # appears (tier 0 shows even at the minimum zoom); see assign_declutter_tiers()
@@ -1418,7 +1423,7 @@ def boxes_overlap(a, b):
     return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
 
 
-def place_label(name, cx, cy, junction_r, occupied, font_size=9, close_dist=18):
+def place_label(name, cx, cy, junction_r, occupied, font_size=None, close_dist=18):
     """Try a handful of candidate offsets around the junction (varying both
     angle and distance) and return the first that doesn't collide with an
     already-placed label. Labels are NOT all forced to the same distance -
@@ -1426,10 +1431,14 @@ def place_label(name, cx, cy, junction_r, occupied, font_size=9, close_dist=18):
     furthest candidate collides, fall back to the least-bad option and draw
     a thin leader line back to the junction so it's still clear which point
     the label belongs to."""
+    font_size = JUNCTION_LABEL_FONT if font_size is None else font_size
+    k = font_size / 9.0          # bigger text (print) searches further out
+    close_dist *= k
     w = estimate_text_width(name, font_size)
     h = font_size * 1.15
     candidates = []
-    for dist in (junction_r + 6, junction_r + 14, junction_r + 24, junction_r + 38, junction_r + 56):
+    for dist in (junction_r + 6 * k, junction_r + 14 * k, junction_r + 24 * k, junction_r + 38 * k,
+                 junction_r + 56 * k, junction_r + 80 * k):
         for angle_deg in (0, 45, -45, 90, -90, 135, -135, 180):
             a = math.radians(angle_deg)
             lx = cx + math.cos(a) * dist
@@ -2759,7 +2768,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         # the label as drawn (font-size 9, baseline at ly), with the same
         # conservative width estimate the point labels use
         lx, ly, _leader = junction_labels[jid]
-        placer.add_box((lx, ly - 9 * 0.95, lx + text_width(j['name'], 9), ly + 9 * 0.25), text=True)
+        f = JUNCTION_LABEL_FONT
+        placer.add_box((lx, ly - f * 0.95, lx + text_width(j['name'], f), ly + f * 0.25), text=True)
 
     via_by_edge = defaultdict(list)
     for p in points:
@@ -3027,7 +3037,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         if needs_leader:
             parts.append(f'<line x1="{sx:.1f}" y1="{sy:.1f}" x2="{lx:.1f}" y2="{ly:.1f}" '
                          f'stroke="#999" stroke-width="0.6" stroke-dasharray="2,2"/>')
-        parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}" font-size="9" fill="#2C2C2A">{j["name"]}</text>')
+        parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}" font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'BorderCrossing':
@@ -3042,7 +3052,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         if needs_leader:
             parts.append(f'<line x1="{sx:.1f}" y1="{sy:.1f}" x2="{lx:.1f}" y2="{ly:.1f}" '
                          f'stroke="#999" stroke-width="0.6" stroke-dasharray="2,2"/>')
-        parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}" font-size="9" fill="#2C2C2A">{j["name"]}</text>')
+        parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}" font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'Tripoint':
@@ -3204,7 +3214,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
 # makes every zoom-gated label/badge/marker-tier from the interactive page (see
 # build_map()'s <style>) show unconditionally, since a print sheet has no zoom
 # levels - everything that would ever be shown on screen should be on the page.
-PAPER_SIZES_MM = {'A0': (841, 1189), 'A1': (594, 841), 'A2': (420, 594), 'A3': (297, 420)}
+PAPER_SIZES_MM = {'2A0': (1189, 1682), 'A0': (841, 1189), 'A1': (594, 841), 'A2': (420, 594), 'A3': (297, 420)}
 PRINT_FORCE_VISIBLE_CSS = (
     '.zoom-point-label, .brand-badge, .poi, .bridge-label,'
     ' .marker-tier-1, .marker-tier-2, .marker-tier-3, .marker-tier-4 { display: block; }'
@@ -3212,14 +3222,36 @@ PRINT_FORCE_VISIBLE_CSS = (
 )
 
 
+_PRINT_SCALED = ('POINT_FONT', 'POINT_SUB_FONT', 'MAP_POI_FONT', 'MAP_ROAD_FONT', 'JUNCTION_LABEL_FONT')
+
+
+@contextlib.contextmanager
+def scaled_map_text(k):
+    """Every map text size and brand badge k times larger while the block
+    runs (the label placer then places them at that size, so nothing
+    overlaps); restored afterwards."""
+    saved = {n: globals()[n] for n in _PRINT_SCALED}
+    saved_icon = (map_icons.ICON_SIZE, LabelPlacer.DISTANCES)
+    try:
+        for n in _PRINT_SCALED:
+            globals()[n] = saved[n] * k
+        map_icons.ICON_SIZE = saved_icon[0] * k
+        LabelPlacer.DISTANCES = tuple(d * k for d in saved_icon[1])
+        yield
+    finally:
+        globals().update(saved)
+        map_icons.ICON_SIZE, LabelPlacer.DISTANCES = saved_icon
+
+
 def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_hierarchies=None,
-                     tube_angles=None, paper='A1', orientation='landscape'):
+                     tube_angles=None, paper='A1', orientation='landscape', text_scale=PRINT_TEXT_SCALE):
     """Builds a standalone, fully-detailed print SVG of the geography-preserving
     map: every zoom-gated element forced visible, the legend composited into
     the drawing itself (not a floating HTML overlay), sized to the given ISO
     paper size (physical mm) so it prints, or converts to PDF, at that exact
     size with the full map visible at once - like a traditional printed map."""
-    core = _build_map_core(xlsx_path, title, tube_style_hierarchies, tube_angles, landscape=False)
+    with scaled_map_text(text_scale):
+        core = _build_map_core(xlsx_path, title, tube_style_hierarchies, tube_angles, landscape=False)
     width, height = core['width'], core['height']
 
     pw_mm, ph_mm = PAPER_SIZES_MM[paper]
@@ -5439,8 +5471,11 @@ def main():
                          'label/badge forced visible, legend baked in) sized to --print-paper, to this path')
     mg.add_argument('--print-pdf', default=None,
                     help='also write the same print rendering as a PDF (requires the cairosvg package) to this path')
-    mg.add_argument('--print-paper', default='A1', choices=sorted(['A0', 'A1', 'A2', 'A3']),
+    mg.add_argument('--print-paper', default='A1', choices=sorted(PAPER_SIZES_MM),
                     help='ISO physical paper size for --print-svg/--print-pdf (default A1)')
+    mg.add_argument('--print-text-scale', type=float, default=PRINT_TEXT_SCALE,
+                    help=f'how much larger every map text and brand badge is in the print version '
+                         f'(default {PRINT_TEXT_SCALE})')
     mg.add_argument('--print-orientation', choices=['portrait', 'landscape'], default='landscape',
                     help='sheet orientation for --print-svg/--print-pdf (default landscape)')
 
@@ -5480,7 +5515,8 @@ def main():
     if args.print_svg or args.print_pdf:
         print_svg, _print_stats = build_print_svg(
             xlsx_path=args.xlsx, title=args.map_title, tube_angles=tube_angles,
-            tube_style_hierarchies=tube_style, paper=args.print_paper, orientation=args.print_orientation)
+            tube_style_hierarchies=tube_style, paper=args.print_paper, orientation=args.print_orientation,
+            text_scale=args.print_text_scale)
         if args.print_svg:
             with open(args.print_svg, 'w', encoding='utf-8') as f:
                 f.write(print_svg)

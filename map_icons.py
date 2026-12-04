@@ -269,28 +269,34 @@ def brand_badge_entries(fuel_text, food_text, facilities_text, max_food=4):
     return 'sided', out
 
 
-def badge_row_metrics(entries, size=ICON_SIZE):
+def badge_row_metrics(entries, size=None):
     """Width/height of a row of brand badges (icon tiles, or - for a brand
-    with no icon file - a coloured text chip), and each one's width."""
+    with no icon file - a coloured text chip), and each one's width.
+    size defaults to ICON_SIZE as it is at call time (the print version
+    enlarges it); chip text, padding and gaps scale along."""
     if not entries:
         return 0.0, 0.0, []
+    size = ICON_SIZE if size is None else size
+    k = size / 8.5
     widths = []
     for e in entries:
         if e['icon']:
             widths.append(size)
         else:
-            widths.append(text_width(e['code'], 4.2) + 2 * BADGE_PAD_X)
-    total_w = sum(widths) + BADGE_GAP * (len(widths) - 1)
+            widths.append(text_width(e['code'], 4.2 * k) + 2 * BADGE_PAD_X * k)
+    total_w = sum(widths) + BADGE_GAP * k * (len(widths) - 1)
     height = size
     return total_w, height, widths
 
 
-def badge_row_svg(entries, left_x, top_y, size=ICON_SIZE):
+def badge_row_svg(entries, left_x, top_y, size=None):
     """Left-aligned row of brand badges starting at (left_x, top_y): a
     small square tile with the real logo where we have one on file, or a
     coloured rounded-rect + short code where we don't."""
     if not entries:
         return ''
+    size = ICON_SIZE if size is None else size
+    k = size / 8.5
     _total_w, height, widths = badge_row_metrics(entries, size)
     out = ['<g class="brand-badge">']
     x = left_x
@@ -303,10 +309,10 @@ def badge_row_svg(entries, left_x, top_y, size=ICON_SIZE):
         else:
             out.append(f'<rect x="{x:.1f}" y="{top_y:.1f}" width="{w:.1f}" height="{height:.1f}" '
                        f'rx="1.4" fill="{e["bg"]}" stroke="white" stroke-width="0.4"/>')
-            out.append(f'<text x="{x + w/2:.1f}" y="{top_y + height/2 + 1.5:.1f}" '
-                       f'text-anchor="middle" font-size="4.2" font-weight="700" '
+            out.append(f'<text x="{x + w/2:.1f}" y="{top_y + height/2 + 1.5 * k:.1f}" '
+                       f'text-anchor="middle" font-size="{4.2 * k:.2f}" font-weight="700" '
                        f'fill="{e["fg"]}">{html_lib.escape(e["code"])}</text>')
-        x += w + BADGE_GAP
+        x += w + BADGE_GAP * k
     out.append('</g>')
     return ''.join(out)
 
