@@ -3218,7 +3218,8 @@ PAPER_SIZES_MM = {'2A0': (1189, 1682), 'A0': (841, 1189), 'A1': (594, 841), 'A2'
 PRINT_FORCE_VISIBLE_CSS = (
     '.zoom-point-label, .brand-badge, .poi, .bridge-label,'
     ' .marker-tier-1, .marker-tier-2, .marker-tier-3, .marker-tier-4 { display: block; }'
-    ' .debug-label, .bridge-length-label, .dist-label { display: none; }'
+    ' .bridge-length-label { display: block; }'
+    ' .debug-label, .dist-label { display: none; }'
 )
 
 
@@ -3241,6 +3242,24 @@ def scaled_map_text(k):
     finally:
         globals().update(saved)
         map_icons.ICON_SIZE, LabelPlacer.DISTANCES = saved_icon
+
+
+_HALO_TEXT = re.compile(r'<text\b([^>]*?)\s+paint-order="stroke"([^>]*)>(.*?)</text>', re.S)
+
+
+def split_text_halos(svg):
+    """A text with a halo (stroke + paint-order="stroke") as two texts: the
+    halo first (stroke, no fill), the letters on top (fill, no stroke).
+    Browsers handle paint-order, but cairosvg (the PDF) and many PDF/SVG
+    viewers ignore it and paint the halo OVER the letters - white text."""
+    def split(m):
+        attrs = m.group(1) + m.group(2)
+        halo = re.sub(r'\sfill="[^"]*"', ' fill="none"', attrs)
+        if ' fill="none"' not in halo:
+            halo += ' fill="none"'
+        letters = re.sub(r'\s(stroke|stroke-width|stroke-linejoin)="[^"]*"', '', attrs)
+        return f'<text{halo}>{m.group(3)}</text><text{letters}>{m.group(3)}</text>'
+    return _HALO_TEXT.sub(split, svg)
 
 
 def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_hierarchies=None,
@@ -3272,6 +3291,11 @@ def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
         if legend_svg_match else ''
 
     svg_open, _, rest = core['svg'].partition('\n')
+    rest = split_text_halos(rest)
+    # darker greys for paper: what reads fine on a bright screen is too
+    # faint in print
+    for screen, paper in (('#4A4A47', '#262624'), ('#7A7A76', '#55554F'), ('#6B6B67', '#4A4A46')):
+        rest = rest.replace(f'fill="{screen}"', f'fill="{paper}"')
     print_svg = (
         f'<svg width="{pw_mm}mm" height="{ph_mm}mm" viewBox="0 0 {width:.0f} {height:.0f}" '
         f'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">\n'

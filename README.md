@@ -194,6 +194,9 @@ python3 mapmaking.py --print-svg kaart-A0.svg --print-paper A0   # A0 landscape 
 - The sheet has the physical paper size in millimetres (A1 = 841 × 594 mm in
   landscape), so it prints at exactly that size. The map is scaled to fit the
   sheet, keeping its proportions.
+- Texts with a white halo are drawn as two texts (halo below, letters on top)
+  and printed in darker greys: PDF and SVG viewers that ignore the SVG
+  `paint-order` attribute would otherwise paint the halo over the letters.
 - Text is enlarged for paper: on screen you zoom in, on paper the text itself
   must be readable. Every map text and brand badge is drawn
   `--print-text-scale` times larger (default `PRINT_TEXT_SCALE` = 1.9), and the
@@ -204,8 +207,8 @@ python3 mapmaking.py --print-svg kaart-A0.svg --print-paper A0   # A0 landscape 
 - `--print-paper` accepts 2A0, A0, A1, A2 and A3.
 - There are no zoom levels on paper, so everything that appears on screen at
   some zoom level is always shown: fuel-station, bridge and tunnel names, brand
-  badges, points of interest and every marker tier. Distance labels, bridge
-  lengths and debug IDs are left out.
+  badges, points of interest, every marker tier, and the length of every
+  bridge and tunnel. Distance labels and debug IDs are left out.
 - The legend is drawn into the bottom-left corner of the map itself.
 - `holidays.html` is still written as usual. The print options only add a file.
   When the PDF/SVG are written next to `holidays.html`, the page links to them
