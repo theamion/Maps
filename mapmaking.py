@@ -29,6 +29,7 @@ import colorsys
 import contextlib
 import hashlib
 import heapq
+import itertools
 import html as html_lib
 import json
 import math
@@ -4015,7 +4016,21 @@ def layout_routes(accepted):
     ordered_alternates = order_alternates_for_layout(accepted[1:])
     runs = []                 # interior nodes of each detour, sharing one offset
 
-    for path, _length in ordered_alternates:
+    # a path can only be laid out from a drawn start; one that starts at a
+    # junction no other path has drawn yet (a fixed branch whose start is
+    # off the main path, e.g. Weinsberg -> Leonberg) waits until the rest
+    # is done, and is then walked from its other end if only that is drawn
+    ready = [pl for pl in ordered_alternates if pl[0][0] in node_x]
+    waiting = [pl for pl in ordered_alternates if pl[0][0] not in node_x]
+
+    def deferred():
+        for path, length in waiting:
+            if path[0] not in node_x and path[-1] in node_x:
+                path = path[::-1]
+            if path[0] in node_x:
+                yield path, length
+
+    for path, _length in itertools.chain(ready, deferred()):
         n = len(path)
         i = 0
         while i < n - 1:
