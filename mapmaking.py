@@ -497,9 +497,16 @@ def label_block_svg(group_class, lines, box, ax, ay, leader, halo, leader_width)
     y = box[1]
     for text, size, fill, cls in lines:
         cls_attr = f' class="{cls}"' if cls else ''
+        # text is a string, or (string, (tail, tail fill, tail class)): the
+        # tail (e.g. a fuel stop's distance) as its own tspan, own toggle
+        tail = ''
+        if isinstance(text, tuple):
+            text, (t_text, t_fill, t_cls) = text
+            tail = (f'<tspan class="{t_cls}" fill="{t_fill}" font-weight="700">'
+                    f'{html_lib.escape(t_text, quote=False)}</tspan>')
         out.append(f'<text{cls_attr} x="{box[0]:.1f}" y="{y + size * BASELINE:.1f}" font-size="{size}" '
                    f'fill="{fill}" stroke="{halo}" stroke-width="{size * 0.3:.2f}" stroke-linejoin="round" '
-                   f'paint-order="stroke">{html_lib.escape(str(text), quote=False)}</text>')
+                   f'paint-order="stroke">{html_lib.escape(str(text), quote=False)}{tail}</text>')
         y += size * LINE_HEIGHT
     out.append('</g>')
     return leader_svg, ''.join(out)
@@ -1392,47 +1399,29 @@ def declutter_fractions(fracs, length_px, start_clear_px, end_clear_px, gap_px=P
     return {k: min(1.0, max(0.0, v / length_px)) for k, v in out.items()}
 
 
-def _text_box(cx, baseline, text, font):
-    """Box of a bold text-anchor=middle text at (cx, baseline)."""
-    w = text_width(text, font) * 1.08
-    return (cx - w / 2, baseline - font * 0.85, cx + w / 2, baseline + font * 0.2)
-
-
-def free_spot_beside_line(placer, screen_poly, text, font):
-    """Where a segment's distance label goes: beside its line (either side),
-    as close to the middle as possible, on a spot no label, marker or road
-    number claims - the spot is then claimed too. Falls back to the middle."""
-    fallback = None
-    for avoid_lines in (True, False):
-        for frac in (0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82):
-            (x, y), ang = point_at_fraction_on_polyline(screen_poly, frac)
-            nx, ny = -math.sin(math.radians(ang)), math.cos(math.radians(ang))
-            for off in (font * 0.9, font * 1.6, font * 2.5, font * 3.6, font * 5, font * 7):
-                for side in (1, -1):
-                    cx, cy = x + side * nx * off, y + side * ny * off
-                    box = _text_box(cx, cy + font * 0.35, text, font)
-                    if fallback is None:
-                        fallback = (cx, cy + font * 0.35, box)
-                    if placer.boxes_free([box], avoid_lines=avoid_lines):
-                        placer.add_box(box, text=True)
-                        return cx, cy + font * 0.35
-    placer.add_box(fallback[2], text=True)
-    return fallback[0], fallback[1]
-
-
-def free_spot_near_point(placer, sx, sy, text, font):
-    """A fuel stop's distance label: next to its marker, on a free spot."""
-    w = text_width(text, font) * 1.08
-    cands = [(0, -font * 1.1), (0, font * 1.6), (-w / 2 - font * 0.7, font * 0.35), (w / 2 + font * 0.7, font * 0.35),
-             (-w / 2 - 2, -font), (w / 2 + 2, -font), (-w / 2 - 2, font * 1.4), (w / 2 + 2, font * 1.4)]
-    for avoid_lines, scale in itertools.product((True, False), (1, 1.8, 2.6)):
-        for dx, dy in cands:
-            cx, by = sx + dx * scale, sy + dy * scale
-            box = _text_box(cx, by, text, font)
-            if placer.boxes_free([box], avoid_lines=avoid_lines):
-                placer.add_box(box, text=True)
-                return cx, by
-    return sx, sy - font * 1.1
+def spot_on_line(placer, screen_poly, w, h):
+    """Where a label that sits ON a line (rotated along it, like the road
+    numbers) goes: the spot overlapping the fewest other labels, markers and
+    road numbers, nearest the middle among equals - and claimed once
+    chosen. The label always stays on its own line, so it plainly belongs
+    to that segment."""
+    best = None
+    for i in range(41):
+        frac = 0.5 + (i + 1) // 2 * 0.02 * (1 if i % 2 else -1)
+        if not 0.06 <= frac <= 0.94:
+            continue
+        (x, y), ang = point_at_fraction_on_polyline(screen_poly, frac)
+        angle = ang + 180 if ang > 90 or ang < -90 else ang
+        boxes = LabelPlacer.rotated_boxes(x, y, angle, -w / 2, -h / 2, w, h)
+        hits = sum(1 for b in boxes if placer._hits_box(b, None))
+        if best is None or hits < best[0]:
+            best = (hits, x, y, angle, boxes)
+            if hits == 0:
+                break
+    _, x, y, angle, boxes = best
+    for b in boxes:
+        placer.add_box(b, text=True)
+    return x, y, angle
 
 
 def point_at_fraction_on_polyline(poly, frac):
@@ -2875,13 +2864,15 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             # rather than a brand badge - it's an independent service area,
             # not tied to one fuel brand
             exit_suffix = f" (afrit {p['exit_number']:.0f})" if cat == 'autohof' and p.get('exit_number') else ''
+            dist_km = (haversine_km(fj['lat'], fj['lon'], p['lat'], p['lon'])
+                       if fj and fj.get('lat') is not None and p.get('lat') is not None else None)
             if info and info['mode'] == 'sided':
                 for sign, (side_word, entries) in info['sides'].items():
                     box, reach = marker_extent(sx, sy, ang, cat, 1, sign, p.get('length_m'))
                     if box:
                         placer.add_box(box)
                     point_marks.append(dict(p=p, sx=sx, sy=sy, ang=ang, cat=cat, side=sign,
-                                            box=box, reach=reach, badges=entries,
+                                            box=box, reach=reach, badges=entries, dist_km=dist_km,
                                             name_suffix=f" ({side_word.capitalize()})" + exit_suffix))
                 continue
             side = one_sided_marker_side(p, fj, tj) if cat in ('tankstation', 'autohof') and p['sides'] == 1 else 1
@@ -2890,7 +2881,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 placer.add_box(box)
             point_marks.append(dict(p=p, sx=sx, sy=sy, ang=ang, cat=cat, side=side,
                                     box=box, reach=reach, badges=(info['entries'] if info else []),
-                                    name_suffix=exit_suffix))
+                                    dist_km=dist_km, name_suffix=exit_suffix))
 
     # zoom-dependent declutter tiers for bridge/tunnel/fuel markers: which
     # zoom stage each one first appears at, so zoomed out shows a sparse
@@ -2936,6 +2927,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             continue
         display_name = p['name'] + pm.get('name_suffix', '')
         lines = [(display_name, POINT_FONT, '#4A4A47', '')]
+        if cat in ('tankstation', 'autohof') and pm.get('dist_km') is not None:
+            # its distance from the segment's From junction, in the label
+            # itself (shown with the distances toggle, and always on paper)
+            tail = (f" · {pm['dist_km']:.1f} km", '#B5442E', 'dist-label dist-point-label dist-fuel')
+            lines = [((display_name, tail), POINT_FONT, '#4A4A47', '')]
         badge_entries = pm.get('badges', []) if cat in ('tankstation', 'autohof') else []
         if cat == 'poi':
             group_class = 'poi'
@@ -2951,7 +2947,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         # not as a text line through label_block_svg
         badge_w, badge_h, _widths = map_icons.badge_row_metrics(badge_entries)
         name_h = sum(size * LINE_HEIGHT for _t, size, _c, _k in lines)
-        w = max([text_width(t, size) for t, size, _c, _k in lines] + [badge_w])
+        w = max([text_width(t if isinstance(t, str) else t[0] + t[1][0], size)
+                 for t, size, _c, _k in lines] + [badge_w])
         h = name_h + badge_h
         # one-sided fuel stations: label on the side the marker points to
         pref = pm['side'] if cat in ('tankstation', 'autohof') else 1
@@ -3000,6 +2997,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         hier = segment_hierarchy(seg, roads)
         segs_by_hier[hier].append(seg)
 
+    dist_tags = []        # segment distance tags, drawn over every road
     for hier in order:
         for seg in segs_by_hier.get(hier, []):
             poly = polylines.get(seg['edge_id'])
@@ -3044,17 +3042,14 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 # distance from this segment's From junction to this point,
                 # in real km (haversine on true lat/lon) - own colour/toggle,
                 # independent of the point-name labels above
-                if fj and fj.get('lat') is not None and p.get('lat') is not None:
+                if cat in ('tankstation', 'autohof'):
+                    pass      # in its name label (see the point labels above)
+                elif fj and fj.get('lat') is not None and p.get('lat') is not None:
                     d_km = haversine_km(fj['lat'], fj['lon'], p['lat'], p['lon'])
-                    # fuel stops get their own class: the print version shows
-                    # those, but not the ones of bridges and tunnels
-                    kind = 'dist-fuel' if cat in ('tankstation', 'autohof') else 'dist-bar'
                     k = MAP_DIST_POINT_FONT / 6
                     tx, ty = sx - 6 * k, sy - 8 * k
-                    if kind == 'dist-fuel':
-                        tx, ty = free_spot_near_point(placer, sx, sy, f'{d_km:.1f}km', MAP_DIST_POINT_FONT)
-                    parts.append(f'<text class="dist-label dist-point-label {kind}" x="{tx:.1f}" y="{ty:.1f}" '
-                                 f'font-size="{MAP_DIST_POINT_FONT:g}" fill="#B5442E" text-anchor="middle" '
+                    parts.append(f'<text class="dist-label dist-point-label dist-bar" x="{tx:.1f}" y="{ty:.1f}" '
+                                 f'font-size="{MAP_DIST_POINT_FONT:g}" fill="#B5442E" text-anchor="end" '
                                  f'stroke="#fff" stroke-width="{1.6*k:.1f}" stroke-linejoin="round" '
                                  f'paint-order="stroke">{d_km:.1f}km</text>')
                 # debug: this point's Point ID, only shown with debug mode on
@@ -3066,13 +3061,18 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                          f'stroke-linecap="round" opacity="0.95"/>')
             # segment's total real distance, own colour/toggle
             if seg.get('dist_km') is not None and len(screen_poly) >= 2:
-                k = MAP_DIST_SEGMENT_FONT / 7
-                midx, midy = free_spot_beside_line(placer, screen_poly, f'{seg["dist_km"]:.0f}km',
-                                                   MAP_DIST_SEGMENT_FONT)
-                parts.append(f'<text class="dist-label dist-segment-label" x="{midx:.1f}" y="{midy:.1f}" '
-                             f'font-size="{MAP_DIST_SEGMENT_FONT:g}" fill="#185FA5" font-weight="bold" text-anchor="middle" '
-                             f'stroke="#fff" stroke-width="{1.8*k:.1f}" stroke-linejoin="round" '
-                             f'paint-order="stroke">{seg["dist_km"]:.0f}km</text>')
+                f = MAP_DIST_SEGMENT_FONT
+                label = f'{seg["dist_km"]:.0f} km'
+                w, h = text_width(label, f) * 1.1 + f * 0.8, f * 1.35
+                # a small white tag on the line, outlined in the road's
+                # colour, so it plainly belongs to this segment
+                x, y, angle = spot_on_line(placer, screen_poly, w, h)
+                dist_tags.append(
+                    f'<g class="dist-label dist-segment-label" transform="translate({x:.1f} {y:.1f}) rotate({angle:.1f})">'
+                    f'<rect x="{-w/2:.1f}" y="{-h/2:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{h/2:.1f}" '
+                    f'fill="#fff" stroke="{colour}" stroke-width="{f*0.12:.2f}"/>'
+                    f'<text x="0" y="{f*0.36:.1f}" font-size="{f:g}" fill="#185FA5" font-weight="bold" '
+                    f'text-anchor="middle">{label}</text></g>')
             # debug: this segment's Edge ID, placed at its midpoint
             if len(screen_poly) >= 2:
                 midx = sum(x for x, y in screen_poly) / len(screen_poly)
@@ -3082,6 +3082,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
 
     # road-number labels, on top of the road lines themselves
     parts.extend(road_label_svg)
+    parts.extend(dist_tags)
 
     # 9-11. junctions/exits, then border crossings, then tripoints (on top)
     # labels placed in tier order (Large first) so the most important names
@@ -3280,7 +3281,7 @@ PRINT_FORCE_VISIBLE_CSS = (
     ' .debug-label, .dist-label { display: none; }'
     # junction-to-junction and junction-to-fuel-stop distances on paper,
     # not those of bridges and tunnels
-    ' text.dist-label.dist-segment-label, text.dist-label.dist-fuel { display: block; }'
+    ' .dist-label.dist-segment-label, .dist-label.dist-fuel { display: inline; }'
 )
 
 
@@ -3757,6 +3758,18 @@ ROUTE_TABS = [
     # rejoin at.
     dict(to="Wirfttal", branches=[["Vught", "Kerensheide", "Kaiserbaracke", "Wirfttal"]]),
 ]
+
+# routes that are also written as standalone SVGs (--route-svg-dir), with
+# the same settings as their tab
+ROUTE_SVGS = [ROUTE_TABS[0], ROUTE_TABS[1]]   # Vught -> Berwang, Vught -> Serfaus
+
+
+def slug(name):
+    """'Lindau-Hörbranz' -> 'lindau-horbranz': for file names."""
+    import unicodedata
+    s = unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode().lower()
+    return re.sub(r'[^a-z0-9]+', '-', s).strip('-')
+
 
 HIERARCHY_WIDTH = {"Primary": 5.0, "Secondary": 4.0, "Connector": 3.0, "Local": 2.2}
 TIER_RADIUS = {"Small": 5.0, "Medium": 8.0, "Large": 12.0}
@@ -5248,10 +5261,31 @@ def build_graph_page(xlsx_path=DEFAULT_XLSX, start_name=DEFAULT_FROM,
         max_zoom=GRAPH_MAX_ZOOM,
     )
     return html, dict(
-        title=title, main_route_km=round(main_length, 1), branches=leg_count,
+        title=title, main_route_km=round(main_length, 1), branches=leg_count, svg=svg,
         nodes=len(node_x), edges=len(edges_drawn), width=width, height=height,
         point_labels=label_stats,
     )
+
+
+def route_svg_standalone(graph_html, svg, title):
+    """A route diagram as a standalone SVG file: the page's own styles,
+    with fuel stations, bridges/tunnels (with length), distances and
+    points of interest all switched on, and the route's title on top."""
+    style = re.search(r'<style>(.*?)</style>', graph_html, re.S).group(1)
+    page_only = ('html', 'body', '#wrap', '#controls', '#title', '#stage {', '#stage{')
+    rules = [r.strip() + ' }' for r in style.split('}') if r.strip()]
+    css = '\n'.join(r for r in rules if not r.startswith(page_only))
+    m = re.match(r'<svg id="mapsvg" width="([\d.]+)" height="([\d.]+)"[^>]*>(.*)</svg>$', svg, re.S)
+    w, h, body = float(m.group(1)), float(m.group(2)), m.group(3)
+    band = 44
+    return (f'<?xml version="1.0" encoding="UTF-8"?>\n'
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0f}" height="{h + band:.0f}" '
+            f'viewBox="0 0 {w:.0f} {h + band:.0f}" font-family="Arial, Helvetica, sans-serif">\n'
+            f'<style>{css}</style>\n'
+            f'<rect width="100%" height="100%" fill="#fbfaf6"/>\n'
+            f'<text x="16" y="29" font-size="20" font-weight="700" fill="#1B3A6B">{_esc(title)}</text>\n'
+            f'<g id="stage" class="points-visible bridges-full distances-on pois-on" transform="translate(0 {band})">'
+            f'{body}</g>\n</svg>\n')
 
 
 # =====================================================================
@@ -5601,6 +5635,9 @@ def main():
     rg.add_argument('--no-default-branches', action='store_true',
                     help='teken de vaste takken uit DEFAULT_BRANCHES niet')
     rg.add_argument('--route-title', default=None)
+    rg.add_argument('--route-svg-dir', default=None,
+                    help='also write each route in ROUTE_SVGS as a standalone SVG (route-<from>-<to>.svg) '
+                         'into this folder')
     args = ap.parse_args()
 
     tube_style = set()
@@ -5641,9 +5678,25 @@ def main():
         routes.append((graph_stats['title'], graph_html))
         route_stats.append(graph_stats)
 
+    route_svg_files = []
+    if args.route_svg_dir:
+        for tab in ROUTE_SVGS:
+            graph_html, graph_stats = build_graph_page(
+                args.xlsx, tab.get('from', args.start_name), tab['to'], args.margin, tab.get('title'),
+                args.branches_per_leg, args.min_novel_km, tab.get('via') or [], args.orientation,
+                tab.get('branches'))
+            name = 'route-' + '-'.join(slug(n) for n in (tab.get('from', args.start_name), tab['to'])) + '.svg'
+            path = os.path.join(args.route_svg_dir, name)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(route_svg_standalone(graph_html, graph_stats.pop('svg'), graph_stats['title']))
+            route_svg_files.append((f"Route {tab.get('from', args.start_name)} → {tab['to']} als SVG", path))
+    for st in route_stats:
+        st.pop('svg', None)
+
     out_dir = os.path.dirname(os.path.abspath(args.output))
     downloads = []
-    for label, path in ((f'Kaart als PDF ({args.print_paper})', args.print_pdf), ('Kaart als SVG', args.print_svg)):
+    for label, path in [(f'Kaart als PDF ({args.print_paper})', args.print_pdf),
+                        ('Kaart als SVG', args.print_svg)] + route_svg_files:
         if path and os.path.dirname(os.path.abspath(path)) == out_dir:
             downloads.append((label, os.path.basename(path)))
     page = combine_pages(map_html, routes, map_tab='Kaart', page_title=args.map_title, downloads=downloads)

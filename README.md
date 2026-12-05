@@ -42,7 +42,13 @@ point-of-interest name and brand logo readable; without the landscape layer). Th
 https://theamion.github.io/Maps/holidays-kaart.pdf and
 https://theamion.github.io/Maps/holidays-kaart.svg. The PDF records its own
 creation time, so it is only replaced when the map (the SVG) actually changed;
-otherwise every commit would add a new copy of a multi-MB file. A commit now
+otherwise every commit would add a new copy of a multi-MB file. The hook also
+writes the route diagrams Vught → Berwang and Vught → Serfaus (`ROUTE_SVGS`) as
+standalone SVGs, **`route-vught-berwang.svg`** and **`route-vught-serfaus.svg`**,
+with fuel stations, bridges and tunnels (with length), distances and points of
+interest switched on; they are linked under Downloaden too, and published at
+https://theamion.github.io/Maps/route-vught-berwang.svg and
+https://theamion.github.io/Maps/route-vught-serfaus.svg. A commit now
 takes a few minutes, because the hook builds the page and the print version. So a normal commit and
 push (also from VS Code) updates the page, usually live within a minute or two.
 
@@ -147,6 +153,7 @@ seconds per route tab.
 | `--via` | none | Comma-separated junctions the main route must pass, in order |
 | `--branch` | `DEFAULT_BRANCHES` | Comma-separated waypoint chain for a fixed branch (can be repeated). Replaces `DEFAULT_BRANCHES` |
 | `--no-default-branches` | off | Don't draw the fixed branches from `DEFAULT_BRANCHES` |
+| `--route-svg-dir DIR` | off | Also write each route in `ROUTE_SVGS` as a standalone SVG (`route-<from>-<to>.svg`) into `DIR`; linked under Downloaden when `DIR` is the output's folder |
 | `--margin` | `0.5` | Maximum detour for alternative branches, relative to the shortest route (0.5 = 50%) |
 | `--branches-per-leg` | `4` | Maximum automatic branches between two waypoints (on top of the fixed ones) |
 | `--min-novel-km` | `3.0` | Minimum km of new road a branch must add |
@@ -208,7 +215,11 @@ python3 mapmaking.py --print-svg kaart-A0.svg --print-paper A0   # A0 landscape 
 - There are no zoom levels on paper, so everything that appears on screen at
   some zoom level is always shown: fuel-station, bridge and tunnel names, brand
   badges, points of interest, every marker tier, and the length of every
-  bridge and tunnel. Distance labels and debug IDs are left out.
+  bridge and tunnel. Debug IDs are left out. Of the distances, the
+  junction-to-junction distances (a small tag on the line itself, outlined in
+  the road's colour) and each fuel stop's distance from its segment's From
+  junction (at the end of its name, as on screen with Afstanden on) are
+  shown; the distances of bridges and tunnels are not.
 - The legend is drawn into the bottom-left corner of the map itself.
 - `holidays.html` is still written as usual. The print options only add a file.
   When the PDF/SVG are written next to `holidays.html`, the page links to them
