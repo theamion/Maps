@@ -65,6 +65,8 @@ MARKER_TIER_ZOOM = [0.35, 0.7, 1.3, 2.2]
 MAP_POI_FONT = 5.5        # map: point-of-interest name size
 MAP_POI_R = 6.0           # map: point-of-interest star radius
 MAP_ROAD_FONT = 10        # map: road-number label size (e.g. "A3")
+MAP_DIST_POINT_FONT = 6   # map: junction -> point distance label size
+MAP_DIST_SEGMENT_FONT = 7  # map: junction -> junction distance label size
 MAP_ROAD_LABEL_CLEARANCE = 320.0  # map: min SVG-unit gap between two labels of the SAME road
 MAP_MAX_ZOOM = 16         # map: max zoom - POINT_FONT * 16 = 72px text
 GRAPH_POINT_FONT = 10     # route diagram: point label size, in SVG units
@@ -1388,6 +1390,49 @@ def declutter_fractions(fracs, length_px, start_clear_px, end_clear_px, gap_px=P
         prev_moved = t != out[k]
         out[k], prev = t, t
     return {k: min(1.0, max(0.0, v / length_px)) for k, v in out.items()}
+
+
+def _text_box(cx, baseline, text, font):
+    """Box of a bold text-anchor=middle text at (cx, baseline)."""
+    w = text_width(text, font) * 1.08
+    return (cx - w / 2, baseline - font * 0.85, cx + w / 2, baseline + font * 0.2)
+
+
+def free_spot_beside_line(placer, screen_poly, text, font):
+    """Where a segment's distance label goes: beside its line (either side),
+    as close to the middle as possible, on a spot no label, marker or road
+    number claims - the spot is then claimed too. Falls back to the middle."""
+    fallback = None
+    for avoid_lines in (True, False):
+        for frac in (0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82):
+            (x, y), ang = point_at_fraction_on_polyline(screen_poly, frac)
+            nx, ny = -math.sin(math.radians(ang)), math.cos(math.radians(ang))
+            for off in (font * 0.9, font * 1.6, font * 2.5, font * 3.6, font * 5, font * 7):
+                for side in (1, -1):
+                    cx, cy = x + side * nx * off, y + side * ny * off
+                    box = _text_box(cx, cy + font * 0.35, text, font)
+                    if fallback is None:
+                        fallback = (cx, cy + font * 0.35, box)
+                    if placer.boxes_free([box], avoid_lines=avoid_lines):
+                        placer.add_box(box, text=True)
+                        return cx, cy + font * 0.35
+    placer.add_box(fallback[2], text=True)
+    return fallback[0], fallback[1]
+
+
+def free_spot_near_point(placer, sx, sy, text, font):
+    """A fuel stop's distance label: next to its marker, on a free spot."""
+    w = text_width(text, font) * 1.08
+    cands = [(0, -font * 1.1), (0, font * 1.6), (-w / 2 - font * 0.7, font * 0.35), (w / 2 + font * 0.7, font * 0.35),
+             (-w / 2 - 2, -font), (w / 2 + 2, -font), (-w / 2 - 2, font * 1.4), (w / 2 + 2, font * 1.4)]
+    for avoid_lines, scale in itertools.product((True, False), (1, 1.8, 2.6)):
+        for dx, dy in cands:
+            cx, by = sx + dx * scale, sy + dy * scale
+            box = _text_box(cx, by, text, font)
+            if placer.boxes_free([box], avoid_lines=avoid_lines):
+                placer.add_box(box, text=True)
+                return cx, by
+    return sx, sy - font * 1.1
 
 
 def point_at_fraction_on_polyline(poly, frac):
@@ -3001,8 +3046,17 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 # independent of the point-name labels above
                 if fj and fj.get('lat') is not None and p.get('lat') is not None:
                     d_km = haversine_km(fj['lat'], fj['lon'], p['lat'], p['lon'])
-                    parts.append(f'<text class="dist-label dist-point-label" x="{sx-6:.1f}" y="{sy-8:.1f}" '
-                                 f'font-size="6" fill="#B5442E" text-anchor="end">{d_km:.1f}km</text>')
+                    # fuel stops get their own class: the print version shows
+                    # those, but not the ones of bridges and tunnels
+                    kind = 'dist-fuel' if cat in ('tankstation', 'autohof') else 'dist-bar'
+                    k = MAP_DIST_POINT_FONT / 6
+                    tx, ty = sx - 6 * k, sy - 8 * k
+                    if kind == 'dist-fuel':
+                        tx, ty = free_spot_near_point(placer, sx, sy, f'{d_km:.1f}km', MAP_DIST_POINT_FONT)
+                    parts.append(f'<text class="dist-label dist-point-label {kind}" x="{tx:.1f}" y="{ty:.1f}" '
+                                 f'font-size="{MAP_DIST_POINT_FONT:g}" fill="#B5442E" text-anchor="middle" '
+                                 f'stroke="#fff" stroke-width="{1.6*k:.1f}" stroke-linejoin="round" '
+                                 f'paint-order="stroke">{d_km:.1f}km</text>')
                 # debug: this point's Point ID, only shown with debug mode on
                 parts.append(f'<text class="debug-label" x="{sx+6:.1f}" y="{sy+8:.1f}" '
                              f'font-size="6" fill="#C0392B">{p["id"]}</text>')
@@ -3012,10 +3066,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                          f'stroke-linecap="round" opacity="0.95"/>')
             # segment's total real distance, own colour/toggle
             if seg.get('dist_km') is not None and len(screen_poly) >= 2:
-                midx = sum(x for x, y in screen_poly) / len(screen_poly)
-                midy = sum(y for x, y in screen_poly) / len(screen_poly)
-                parts.append(f'<text class="dist-label dist-segment-label" x="{midx:.1f}" y="{midy-6:.1f}" '
-                             f'font-size="7" fill="#185FA5" font-weight="bold" text-anchor="middle">{seg["dist_km"]:.0f}km</text>')
+                k = MAP_DIST_SEGMENT_FONT / 7
+                midx, midy = free_spot_beside_line(placer, screen_poly, f'{seg["dist_km"]:.0f}km',
+                                                   MAP_DIST_SEGMENT_FONT)
+                parts.append(f'<text class="dist-label dist-segment-label" x="{midx:.1f}" y="{midy:.1f}" '
+                             f'font-size="{MAP_DIST_SEGMENT_FONT:g}" fill="#185FA5" font-weight="bold" text-anchor="middle" '
+                             f'stroke="#fff" stroke-width="{1.8*k:.1f}" stroke-linejoin="round" '
+                             f'paint-order="stroke">{seg["dist_km"]:.0f}km</text>')
             # debug: this segment's Edge ID, placed at its midpoint
             if len(screen_poly) >= 2:
                 midx = sum(x for x, y in screen_poly) / len(screen_poly)
@@ -3221,10 +3278,14 @@ PRINT_FORCE_VISIBLE_CSS = (
     ' .marker-tier-1, .marker-tier-2, .marker-tier-3, .marker-tier-4 { display: block; }'
     ' .bridge-length-label { display: block; }'
     ' .debug-label, .dist-label { display: none; }'
+    # junction-to-junction and junction-to-fuel-stop distances on paper,
+    # not those of bridges and tunnels
+    ' text.dist-label.dist-segment-label, text.dist-label.dist-fuel { display: block; }'
 )
 
 
-_PRINT_SCALED = ('POINT_FONT', 'POINT_SUB_FONT', 'MAP_POI_FONT', 'MAP_ROAD_FONT', 'JUNCTION_LABEL_FONT')
+_PRINT_SCALED = ('POINT_FONT', 'POINT_SUB_FONT', 'MAP_POI_FONT', 'MAP_ROAD_FONT', 'JUNCTION_LABEL_FONT',
+                 'MAP_DIST_POINT_FONT', 'MAP_DIST_SEGMENT_FONT')
 
 
 @contextlib.contextmanager
