@@ -183,6 +183,15 @@ run alongside them. The exception is right at their own endpoints
 (`BORDER_END_FREE`), because a border crossing sits on its road. Two borders
 never share a stretch, not even at a tripoint.
 
+The exception: where the river itself is the border, the border follows the
+river's drawn line exactly, drawn as the dashed border line over the blue
+river. This applies to a Border Segment whose two Border Nodes are linked
+(`LinkedRiverJunctionID`) to River Junctions that are directly connected in
+`River Segments`. Examples are the Rhine from Lauterbourg (RJ011) to the
+Dreiländereck at Basel (RJ012), and from Lobith to Tolkamer. A border routed
+around the river would have to keep its distance and then cross it, which
+puts the river, and the roads along it, in the wrong country.
+
 A river can only stay continuous when every road it really passes under has a
 river bridge in the Points tab (category `brug (rivier)`, the right `Edge ID`)
 and that bridge is in the river's chain in `River Segments`. A missing or

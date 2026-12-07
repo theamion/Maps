@@ -1010,6 +1010,7 @@ def build_border_polylines(wb, pos, junctions, river_pos=None):
         node_info[bnid] = {
             'name': row[idx['Name']], 'type': row[idx['BorderNodeType']],
             'lat': row[idx.get('Latitude')], 'lon': row[idx.get('Longitude')],
+            'river': linked_r,
         }
 
     wss = wb['Border Segments']
@@ -2621,6 +2622,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
 
     river_svg_paths = []
     river_sampled_polys = []
+    river_poly_by_ends = {}   # (from id, to id) -> its routed line
     road_polylines_list = list(polylines.values())
     # one obstacle grid for the A* fallback in route_river/route_border:
     # roads now, then every river and border as soon as it is routed
@@ -2646,6 +2648,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             # confluence or split), so each new river avoids every one drawn
             sampled = route_river(a, b, road_polylines_list + river_sampled_polys, route_grid)
             river_sampled_polys.append(sampled)
+            river_poly_by_ends[(seg['from'], seg['to'])] = sampled
             route_grid.add(sampled)
             d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in sampled)
             river_svg_paths.append(
@@ -2659,6 +2662,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     for poly in avoid_polys:
         border_grid.add(poly, margin=BORDER_CLEARANCE)
     border_svg_paths = []
+    river_border_svg_paths = []
     # borders must also never cross or run alongside EACH OTHER (only roads/
     # rivers were avoided before) - grows as each border line is routed, so
     # later ones avoid every line already drawn; only the segment's own two
@@ -2674,9 +2678,22 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # looks like the tripoint isn't really a 3-way meeting point.
     by_tripoint = defaultdict(list)
     other_segs = []
+    # a border between two nodes on consecutive River Junctions of one
+    # river IS that river (the Rhine from Lauterbourg to Basel, from Lobith
+    # to Tolkamer): it follows the river's own drawn line exactly instead of
+    # being routed around it - routed, it would have to keep its distance
+    # and end up crossing the river, putting it in the wrong country
+    node_river = {bnid: info.get('river') for bnid, info in border_data.get('info', {}).items()}
+    river_borders = {}        # id(seg) -> the river line, from its From node
+    for seg in border_data.get('segments', []):
+        ra, rb = node_river.get(seg['from']), node_river.get(seg['to'])
+        if ra and rb and (ra, rb) in river_poly_by_ends:
+            river_borders[id(seg)] = river_poly_by_ends[(ra, rb)]
+        elif ra and rb and (rb, ra) in river_poly_by_ends:
+            river_borders[id(seg)] = list(reversed(river_poly_by_ends[(rb, ra)]))
     for seg in border_data.get('segments', []):
         a, b = border_node_pos.get(seg['from']), border_node_pos.get(seg['to'])
-        if not a or not b:
+        if not a or not b or id(seg) in river_borders:
             continue
         if seg['from'] in tripoint_ids:
             by_tripoint[seg['from']].append((seg, a, b, True))
@@ -2727,7 +2744,9 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         a, b = border_node_pos.get(seg['from']), border_node_pos.get(seg['to'])
         if not a or not b:
             continue
-        if id(seg) in tripoint_routes:
+        if id(seg) in river_borders:
+            route = river_borders[id(seg)]
+        elif id(seg) in tripoint_routes:
             route, origin = tripoint_routes[id(seg)]
             if origin != a:
                 route = list(reversed(route))
@@ -2736,13 +2755,16 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             border_drawn_polys.append(route)
             border_grid.add(route, margin=BORDER_CLEARANCE, hard=True)
         d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in route)
-        border_svg_paths.append(f'<path d="{d}" stroke="#3A3A38" stroke-width="2" fill="none" '
-                                 f'stroke-dasharray="6,4" stroke-linecap="round" opacity="0.7"/>')
+        path = (f'<path d="{d}" stroke="#3A3A38" stroke-width="2" fill="none" '
+                f'stroke-dasharray="6,4" stroke-linecap="round" opacity="0.7"/>')
+        # a border along a river is drawn over it, or the river hides it
+        (river_border_svg_paths if id(seg) in river_borders else border_svg_paths).append(path)
 
     # 2. country borders (background, computed last, drawn first)
     parts.extend(border_svg_paths)
     # 3. rivers
     parts.extend(river_svg_paths)
+    parts.extend(river_border_svg_paths)
 
     # --- label pre-pass ---------------------------------------------------
     # Junction labels are placed first (Large tier first, as before), then
