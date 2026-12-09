@@ -193,6 +193,24 @@ Dreiländereck at Basel (RJ012), and from Lobith to Tolkamer. A border routed
 around the river would have to keep its distance and then cross it, which
 puts the river, and the roads along it, in the wrong country.
 
+Every river has its name along it, in the language of the country it flows
+through: `LOCAL_RIVER_NAMES` maps the name used in `River Segments` to the
+local one by the country of the nearest junction (Rhein becomes Rijn in the
+Netherlands, Mosel becomes Moselle and Saar becomes Sarre in France, Maas
+becomes Meuse in France). Only stretches of at least `RIVER_LABEL_MIN_LENGTH`
+SVG units get a name, longest first, beside the line on a free spot, and the
+same name again only `RIVER_LABEL_REPEAT` further on.
+
+### Main route highlight (Kaart only)
+
+The main holiday route has a translucent golden glow behind its roads
+(`CORRIDOR` in `mapmaking.py`): the shortest route Vught → Berwang (A2, A61,
+A6/A5/A8/A7) is stronger, and its fixed alternatives are lighter: A6/A7
+(Walldorf → Weinsberg → Feuchtwangen/Crailsheim), A6/A81/A8 (Weinsberg →
+Leonberg) and the northern A4/A3/A7 (Kerpen → Frankfurter Kreuz → Biebelried →
+Feuchtwangen/Crailsheim → Ulm). Each chain is the shortest route through its
+junctions, in order. The glow is in the print version too.
+
 A river can only stay continuous when every road it really passes under has a
 river bridge in the Points tab (category `brug (rivier)`, the right `Edge ID`)
 and that bridge is in the river's chain in `River Segments`. A missing or
@@ -240,8 +258,21 @@ python3 mapmaking.py --print-svg kaart-A0.svg --print-paper A0   # A0 landscape 
     tag in the middle of that stretch of line. These come from the stop's
     measured `OSM DistanceFromStart (km)` where there is one, otherwise from
     its position on the segment, the same way the route diagram does it.
-  On screen the same tags appear with Afstanden on.
-- The legend is drawn into the bottom-left corner of the map itself.
+    A stretch shorter than `MIN_FUEL_LEG_KM` (1 km) gets no tag of its own
+    but is added to a neighbour (`merge_short_legs()`): at either end of the
+    segment it goes to its only neighbour, so the tag reads from the
+    junction to the next stop; in between it goes to the shorter of its two
+    neighbours, so the longer one keeps its exact distance. Repeated,
+    shortest first, until no stretch under 1 km is left.
+  The page uses the same rules: with Afstanden on it shows the same tags,
+  and no distances for bridges and tunnels either.
+  The tags show the number only; the legend says distances are always in km.
+  A tag never covers a road number: covering one counts 100 times as heavily
+  as any other overlap when its spot is chosen, and when the line has no
+  clean spot the tag sits just beside it.
+- The legend is drawn into the map itself, `PRINT_LEGEND_SCALE` (2) times its
+  on-screen size, in whichever corner (bottom-left or top-right) has the fewest
+  roads under it.
 - `holidays.html` is still written as usual. The print options only add a file.
   When the PDF/SVG are written next to `holidays.html`, the page links to them
   under Weergave → Downloaden.

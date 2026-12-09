@@ -58,6 +58,7 @@ JUNCTION_LABEL_FONT = 9   # map: junction name size
 PRINT_TEXT_SCALE = 1.9    # print version: every map text and brand badge this much larger
                           # (on screen you zoom in; on paper the text itself must be readable).
                           # On 2A0 portrait this gives ~2.2 mm point names and ~4.4 mm junction names.
+PRINT_LEGEND_SCALE = 2.0  # print version: the legend this much larger than on screen (SVG units)
 PRINT_CANVAS_SCALE = 1.41  # print version: the map's geometry this much more spread out (CANVAS_SCALE), while
                            # text, markers and line widths keep their size - more room to place every label.
                            # Paired with a sheet that is as much larger (4A0 instead of 2A0), so the text
@@ -69,8 +70,22 @@ MARKER_TIER_ZOOM = [0.35, 0.7, 1.3, 2.2]
 MAP_POI_FONT = 5.5        # map: point-of-interest name size
 MAP_POI_R = 6.0           # map: point-of-interest star radius
 MAP_ROAD_FONT = 10        # map: road-number label size (e.g. "A3")
-MAP_DIST_POINT_FONT = 6   # map: junction -> point distance label size
+MAP_DIST_POINT_FONT = 6   # map: size of the fuel-stop stretch distance tags
 MAP_DIST_SEGMENT_FONT = 7  # map: junction -> junction distance label size
+MAP_RIVER_FONT = 7.5      # map: river name size
+RIVER_LABEL_REPEAT = 700.0  # map: min SVG-unit gap between two labels with the same river name
+RIVER_LABEL_MIN_LENGTH = 300.0  # map: a river stretch shorter than this (SVG units) gets no name label
+MIN_FUEL_LEG_KM = 1.0     # map: a stretch between fuel stops shorter than this gets no label of its own
+                          # (it is added to a neighbouring stretch, see merge_short_legs())
+# a river's name in the language of the country it flows through, where it
+# differs from the name used in the River Segments tab (Rhein, Mosel, Saar,
+# Maas, ...); the country is that of the nearest single-country junction
+LOCAL_RIVER_NAMES = {
+    ('Rhein', 'NL'): 'Rijn',
+    ('Mosel', 'FR'): 'Moselle',
+    ('Saar', 'FR'): 'Sarre',
+    ('Maas', 'FR'): 'Meuse',
+}
 MAP_ROAD_LABEL_CLEARANCE = 320.0  # map: min SVG-unit gap between two labels of the SAME road
 MAP_MAX_ZOOM = 16         # map: max zoom - POINT_FONT * 16 = 72px text
 GRAPH_POINT_FONT = 10     # route diagram: point label size, in SVG units
@@ -575,6 +590,7 @@ def load_all(xlsx_path):
             'max_move': (row[idx.get('Max move', -1)] if 'Max move' in idx else 0.85) or 0.85,
             'tier': row[idx.get('Junction tier', -1)] if 'Junction tier' in idx else 'Medium',
             'jtype': row[idx.get('Junction type', -1)] if 'Junction type' in idx else 'Junction',
+            'country': row[idx['Country']] if 'Country' in idx else None,
         }
 
     # Roads (canonical -> hierarchy/layout params)
@@ -1021,6 +1037,26 @@ def build_border_polylines(wb, pos, junctions, river_pos=None):
     return node_pos, {'segments': segs, 'info': node_info}
 
 
+def local_river_name(river, fid, tid, rj_latlon, point_by_id, junctions):
+    """The river's name where this stretch flows: LOCAL_RIVER_NAMES for the
+    country of the junction nearest to the stretch's middle (only
+    junctions in a single country count, not border crossings)."""
+    if not river:
+        return None
+    ends = [rj_latlon.get(i) or ((point_by_id[i]['lat'], point_by_id[i]['lon']) if i in point_by_id else None)
+            for i in (fid, tid)]
+    ends = [e for e in ends if e and e[0] is not None]
+    if not ends:
+        return river
+    lat = sum(e[0] for e in ends) / len(ends)
+    lon = sum(e[1] for e in ends) / len(ends)
+    k = math.cos(math.radians(lat))
+    best = min(((j['lat'] - lat) ** 2 + ((j['lon'] - lon) * k) ** 2, j['country'])
+               for j in junctions.values()
+               if j.get('lat') is not None and j.get('country') and len(j['country']) == 2)
+    return LOCAL_RIVER_NAMES.get((river, best[1]), river)
+
+
 def segments_intersect(p1, p2, p3, p4):
     def ccw(a, b, c):
         return (c[1]-a[1])*(b[0]-a[0]) > (b[1]-a[1])*(c[0]-a[0])
@@ -1399,33 +1435,82 @@ def declutter_fractions(fracs, length_px, start_clear_px, end_clear_px, gap_px=P
     return {k: min(1.0, max(0.0, v / length_px)) for k, v in out.items()}
 
 
-def spot_on_line(placer, screen_poly, w, h, lo=0.0, hi=1.0):
+def spot_on_line(placer, screen_poly, w, h, lo=0.0, hi=1.0, hard_boxes=()):
     """Where a label that sits ON a line (rotated along it, like the road
-    numbers) goes: the spot overlapping the fewest other labels, markers and
-    road numbers, nearest the middle among equals - and claimed once
-    chosen. The label always stays on its own line, so it plainly belongs
-    to that segment."""
+    numbers) goes: the spot overlapping the fewest other labels and
+    markers, nearest the middle among equals - and claimed once chosen.
+    Covering one of `hard_boxes` (the road numbers) costs far more than
+    anything else; when the line itself has no clean spot the label may
+    also sit just beside it. lo..hi: the stretch of the line it must stay
+    on (e.g. between two fuel stops), keeping clear of both ends."""
+    def hard_hits(box):
+        return sum(1 for o in hard_boxes
+                   if not (box[2] <= o[0] or o[2] <= box[0] or box[3] <= o[1] or o[3] <= box[1]))
+
     best = None
-    # lo..hi: the stretch of the line it must stay on (e.g. between two
-    # fuel stops), keeping clear of both ends
     span = hi - lo
     margin = 0.06 if span >= 1 else 0.15 * span
-    for i in range(41):
-        frac = lo + span / 2 + (i + 1) // 2 * 0.02 * span * (1 if i % 2 else -1)
-        if not lo + margin <= frac <= hi - margin:
-            continue
-        (x, y), ang = point_at_fraction_on_polyline(screen_poly, frac)
-        angle = ang + 180 if ang > 90 or ang < -90 else ang
-        boxes = LabelPlacer.rotated_boxes(x, y, angle, -w / 2, -h / 2, w, h)
-        hits = sum(1 for b in boxes if placer._hits_box(b, None))
-        if best is None or hits < best[0]:
-            best = (hits, x, y, angle, boxes)
-            if hits == 0:
-                break
+    for offset in (0.0, h * 1.05, -h * 1.05):
+        for i in range(41):
+            frac = lo + span / 2 + (i + 1) // 2 * 0.02 * span * (1 if i % 2 else -1)
+            if not lo + margin <= frac <= hi - margin:
+                continue
+            (x, y), ang = point_at_fraction_on_polyline(screen_poly, frac)
+            angle = ang + 180 if ang > 90 or ang < -90 else ang
+            nx, ny = -math.sin(math.radians(angle)), math.cos(math.radians(angle))
+            x, y = x + nx * offset, y + ny * offset
+            boxes = LabelPlacer.rotated_boxes(x, y, angle, -w / 2, -h / 2, w, h)
+            # beside the line is a little worse than on it
+            cost = (100 * sum(hard_hits(b) for b in boxes)
+                    + sum(1 for b in boxes if placer._hits_box(b, None)) + (0.5 if offset else 0))
+            if best is None or cost < best[0]:
+                best = (cost, x, y, angle, boxes)
+                if cost == 0:
+                    break
+        if best[0] < 1:
+            break
     _, x, y, angle, boxes = best
     for b in boxes:
         placer.add_box(b, text=True)
     return x, y, angle
+
+
+def merge_short_legs(legs, min_km=None):
+    """The stretches of a segment between fuel stops, [(from frac, to frac,
+    km)] in order along the segment, with every stretch shorter than
+    MIN_FUEL_LEG_KM added to a neighbour, so no label says "0.3 km".
+
+    Decision, repeated (shortest short stretch first) until none is left:
+      1. a short stretch at either end of the segment (junction -> stop
+         right next to it, or stop -> junction) goes to its only neighbour:
+         the label then reads from the junction to the next stop, passing
+         the stop that sits practically at the junction;
+      2. otherwise it goes to the SHORTER of its two neighbours (the next
+         one on a tie), so the merged stretch stays as close as possible to
+         the stretches around it and the longer neighbour keeps its own,
+         exact distance.
+    A segment whose stretches all merge into one returns a single stretch
+    (the caller then shows only the segment's total)."""
+    min_km = MIN_FUEL_LEG_KM if min_km is None else min_km
+    legs = [list(l) for l in legs]
+    while len(legs) > 1:
+        short = [i for i, l in enumerate(legs) if l[2] < min_km]
+        if not short:
+            break
+        i = min(short, key=lambda i: legs[i][2])
+        if i == 0:
+            j = 1
+        elif i == len(legs) - 1:
+            j = i - 1
+        else:
+            j = i - 1 if legs[i - 1][2] < legs[i + 1][2] else i + 1
+        a, b = sorted((i, j))
+        legs[a:b + 1] = [[legs[a][0], legs[b][1], legs[a][2] + legs[b][2]]]
+    return [tuple(l) for l in legs]
+
+
+def polyline_length(poly):
+    return sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(poly, poly[1:]))
 
 
 def point_at_fraction_on_polyline(poly, frac):
@@ -2523,6 +2608,12 @@ def legend_row_svg(y, icon_svg, label):
             f'</g>')
 
 
+def legend_tag_svg(text, colour, outline):
+    """A small distance tag, as on the map's lines, for the legend."""
+    return (f'<rect x="-11" y="-6" width="22" height="12" rx="6" fill="#fff" stroke="{outline}" stroke-width="1.2"/>'
+            f'<text x="0" y="3.5" font-size="9" font-weight="700" fill="{colour}" text-anchor="middle">{text}</text>')
+
+
 def build_legend_html():
     """The Kaart tab's symbol legend (bottom-left, its own small fixed SVG -
     not part of the zoomable #stage, so it's unaffected by the map's own
@@ -2543,6 +2634,11 @@ def build_legend_html():
         (junction_circle_svg(0, 0, 'BorderCrossing', 'Medium', ('#999999', '#CCCCCC')), 'Grensovergang'),
         (f'<line x1="-9" y1="0" x2="9" y2="0" stroke="{PALETTE[4]}" stroke-width="4" stroke-linecap="round"/>',
          'Weg (kleur per wegnummer)'),
+        (f'<line x1="-11" y1="0" x2="11" y2="0" stroke="{CORRIDOR_GLOW_COLOUR}" stroke-width="12" opacity="0.45" '
+         f'stroke-linecap="round"/><line x1="-9" y1="0" x2="9" y2="0" stroke="{PALETTE[4]}" stroke-width="3" '
+         f'stroke-linecap="round"/>', 'Hoofdroute (Berwang)'),
+        (legend_tag_svg('45', '#185FA5', PALETTE[4]), 'Afstand knooppunt–knooppunt (km)'),
+        (legend_tag_svg('12', '#B5442E', '#B5442E'), 'Afstand tussen tankstations (km)'),
         (f'<rect x="-9" y="-6" width="18" height="13" rx="6" fill="{REGION_BLOB_FILL}"/>'
          + map_icons.mountain_icon_svg(0, -1, size=5, colour=REGION_LABEL_COLOUR), 'Natuurgebied'),
     ]
@@ -2558,7 +2654,7 @@ def build_legend_html():
 
 def render_map(junctions, segments, pos, roads, points, border_data, border_node_pos,
                 river_data=None, ambiguous_crossings=None, tube_style_hierarchies=None, pois=None,
-                regions=None, tube_angles=None, cities=None, terrain=None):
+                regions=None, tube_angles=None, cities=None, terrain=None, corridor=None):
     """Assembles the SVG following the render order in spec section 16:
     background, borders, rivers, local -> connector -> secondary -> primary
     roads, road points, normal junctions/exits, border crossings,
@@ -2626,6 +2722,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     river_svg_paths = []
     river_sampled_polys = []
     river_poly_by_ends = {}   # (from id, to id) -> its routed line
+    river_named_polys = []    # (local river name, its routed line), for the name labels
     road_polylines_list = list(polylines.values())
     # one obstacle grid for the A* fallback in route_river/route_border:
     # roads now, then every river and border as soon as it is routed
@@ -2652,6 +2749,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             sampled = route_river(a, b, road_polylines_list + river_sampled_polys, route_grid)
             river_sampled_polys.append(sampled)
             river_poly_by_ends[(seg['from'], seg['to'])] = sampled
+            if seg.get('name'):
+                river_named_polys.append((seg['name'], sampled))
             route_grid.add(sampled)
             d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in sampled)
             river_svg_paths.append(
@@ -2785,10 +2884,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # else up front, same as the road network itself
     occupied_label_boxes = []
     road_label_svg = []
+    road_label_boxes = []     # road numbers: a distance tag must never cover one
     for eid, (canon, sx, sy, ang) in road_labels.items():
         angle = ang + 180 if ang > 90 or ang < -90 else ang
         rw, rh = 6 + len(canon) * MAP_ROAD_FONT * 0.62, MAP_ROAD_FONT * 1.25
         placer.add_rotated_box(sx, sy, angle, -rw / 2, -rh * 0.7, rw, rh)
+        road_label_boxes.extend(LabelPlacer.rotated_boxes(sx, sy, angle, -rw / 2, -rh * 0.7, rw, rh))
         occupied_label_boxes.append((sx - rw / 2, sy - rh, sx + rw / 2, sy + rh))
         colour = road_colours.get(canon, '#888')
         text_colour = complementary_colour(colour)
@@ -2978,6 +3079,43 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         if badge_entries:
             point_label_svg.append(map_icons.badge_row_svg(badge_entries, box[0], box[1] + name_h))
 
+    # river names, in the local language, along the river beside its line:
+    # longest stretches first, and a name only again once it is
+    # RIVER_LABEL_REPEAT away from the same name
+    river_label_svg = []
+    placed_names = defaultdict(list)
+    f = MAP_RIVER_FONT
+    for name, poly in sorted(river_named_polys, key=lambda np: -polyline_length(np[1])):
+        sp = [(X(x), Y(y)) for x, y in poly]
+        length = polyline_length(sp)
+        w, h = text_width(name, f) * 1.15, f * 1.2
+        if length < max(RIVER_LABEL_MIN_LENGTH, w * 1.3):
+            continue
+        for frac in (0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82):
+            (x, y), ang = point_at_fraction_on_polyline(sp, frac)
+            if any(math.hypot(x - px, y - py) < RIVER_LABEL_REPEAT for px, py in placed_names[name]):
+                break
+            angle = ang + 180 if ang > 90 or ang < -90 else ang
+            nx, ny = -math.sin(math.radians(angle)), math.cos(math.radians(angle))
+            spot = None
+            for side, off in ((-1, 0.95), (1, 0.95), (-1, 1.8), (1, 1.8)):
+                cx, cy = x + side * nx * f * off, y + side * ny * f * off
+                boxes = LabelPlacer.rotated_boxes(cx, cy, angle, -w / 2, -h / 2, w, h)
+                if placer.boxes_free(boxes, avoid_lines=True):
+                    spot = (cx, cy, boxes)
+                    break
+            if spot:
+                cx, cy, boxes = spot
+                for b in boxes:
+                    placer.add_box(b, text=True)
+                placed_names[name].append((x, y))
+                river_label_svg.append(
+                    f'<text class="river-label" transform="translate({cx:.1f} {cy:.1f}) rotate({angle:.1f})" '
+                    f'y="{f * 0.35:.1f}" text-anchor="middle" font-size="{f:g}" font-style="italic" '
+                    f'letter-spacing="{f * 0.08:.2f}" fill="#2F6FA8" stroke="#FAFAF7" stroke-width="{f * 0.3:.2f}" '
+                    f'stroke-linejoin="round" paint-order="stroke">{html_lib.escape(name)}</text>')
+                break
+
     # decorative city names: placed last, so they only take spots no
     # functional label needed; a name that can't sit close to its dot
     # (within about 2.5 lines) is left out rather than drawn somewhere
@@ -3005,6 +3143,26 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             f'font-family="Georgia, \'Times New Roman\', serif" font-style="italic" font-size="{size}"{spacing} '
             f'fill="{CITY_COLOUR}" stroke="#FAFAF7" stroke-width="{size * 0.28:.1f}" stroke-linejoin="round" '
             f'paint-order="stroke" opacity="0.92">{html_lib.escape(shown, quote=False)}</text></g>')
+
+    # the main holiday route (CORRIDOR) as a translucent glow behind its
+    # roads: the main route stronger, its fixed alternatives lighter
+    for seg in segments:
+        kind = (corridor or {}).get(frozenset((seg['from'], seg['to'])))
+        poly = polylines.get(seg['edge_id'])
+        if not kind or not poly:
+            continue
+        d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in poly)
+        # a gradient across its width: CORRIDOR_GLOW_LAYERS stacked strokes,
+        # each narrower than the last, so the opacity builds up towards the
+        # middle (roughly the strength of `opacity`) and fades out to the
+        # edges - without a blur filter, which the PDF converter can't do
+        glow_w, opacity = (CORRIDOR_GLOW_WIDTH, 0.45) if kind == 'main' else (CORRIDOR_GLOW_WIDTH * 0.7, 0.3)
+        n = CORRIDOR_GLOW_LAYERS
+        layer_opacity = 1 - (1 - opacity) ** (1 / n)
+        for i in range(n):
+            parts.append(f'<path class="route-glow" d="{d}" stroke="{CORRIDOR_GLOW_COLOUR}" '
+                         f'stroke-width="{glow_w * (1 - i / n):.1f}" fill="none" stroke-linecap="round" '
+                         f'stroke-linejoin="round" opacity="{layer_opacity:.3f}"/>')
 
     # 4-7. roads, local -> connector -> secondary -> primary (so primary
     # draws on top), each with a white casing underneath for separation
@@ -3056,19 +3214,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                         side = one_sided_marker_side(p, fj, tj) if p['sides'] == 1 else 1
                         markers = fuel_marker_svg(sx, sy, ang, p['sides'], MARKER_COLOUR.get(cat, '#A83232'), side=side)
                     parts.append(f'<g class="{tier_class}">{markers}</g>' if tier_class else markers)
-                # distance from this segment's From junction to this point,
-                # in real km (haversine on true lat/lon) - own colour/toggle,
-                # independent of the point-name labels above
-                if cat in ('tankstation', 'autohof'):
-                    pass      # in its name label (see the point labels above)
-                elif fj and fj.get('lat') is not None and p.get('lat') is not None:
-                    d_km = haversine_km(fj['lat'], fj['lon'], p['lat'], p['lon'])
-                    k = MAP_DIST_POINT_FONT / 6
-                    tx, ty = sx - 6 * k, sy - 8 * k
-                    parts.append(f'<text class="dist-label dist-point-label dist-bar" x="{tx:.1f}" y="{ty:.1f}" '
-                                 f'font-size="{MAP_DIST_POINT_FONT:g}" fill="#B5442E" text-anchor="end" '
-                                 f'stroke="#fff" stroke-width="{1.6*k:.1f}" stroke-linejoin="round" '
-                                 f'paint-order="stroke">{d_km:.1f}km</text>')
+                # (distances: the fuel-stop stretches and the segment total
+                # are tags on the line, below; bridges and tunnels have none)
                 # debug: this point's Point ID, only shown with debug mode on
                 parts.append(f'<text class="debug-label" x="{sx+6:.1f}" y="{sy+8:.1f}" '
                              f'font-size="6" fill="#C0392B">{p["id"]}</text>')
@@ -3090,14 +3237,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 # every stop inside the segment and in km order
                 kms = sorted(min(max(k, 0.0), seg_km) for _f, k in stops)
                 stops = [(0.0, 0.0)] + [(f, k) for (f, _k), k in zip(stops, kms)] + [(1.0, seg_km)]
+                legs = merge_short_legs([(fa, fb, kb - ka) for (fa, ka), (fb, kb) in zip(stops, stops[1:])])
                 fl = MAP_DIST_POINT_FONT
-                for (fa, ka), (fb, kb) in zip(stops, stops[1:]):
-                    if fb - fa < 1e-6:
-                        continue      # two stops at one spot (e.g. both sides)
-                    leg = kb - ka
-                    label = f'{leg:.1f} km' if leg < 10 else f'{leg:.0f} km'
+                for fa, fb, leg in (legs if len(legs) > 1 else []):
+                    label = f'{leg:.1f}' if leg < 10 else f'{leg:.0f}'     # always km (see the legend)
                     w, h = text_width(label, fl) * 1.1 + fl * 0.8, fl * 1.35
-                    x, y, angle = spot_on_line(placer, screen_poly, w, h, fa, fb)
+                    x, y, angle = spot_on_line(placer, screen_poly, w, h, fa, fb, road_label_boxes)
                     dist_tags.append(
                         f'<g class="dist-label dist-fuel-leg" transform="translate({x:.1f} {y:.1f}) rotate({angle:.1f})">'
                         f'<rect x="{-w/2:.1f}" y="{-h/2:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{h/2:.1f}" '
@@ -3106,11 +3251,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                         f'text-anchor="middle">{label}</text></g>')
             if seg.get('dist_km') is not None and len(screen_poly) >= 2:
                 f = MAP_DIST_SEGMENT_FONT
-                label = f'{seg["dist_km"]:.0f} km'
+                label = f'{seg["dist_km"]:.0f}'     # always km (see the legend)
                 w, h = text_width(label, f) * 1.1 + f * 0.8, f * 1.35
                 # a small white tag on the line, outlined in the road's
                 # colour, so it plainly belongs to this segment
-                x, y, angle = spot_on_line(placer, screen_poly, w, h)
+                x, y, angle = spot_on_line(placer, screen_poly, w, h, hard_boxes=road_label_boxes)
                 dist_tags.append(
                     f'<g class="dist-label dist-segment-label" transform="translate({x:.1f} {y:.1f}) rotate({angle:.1f})">'
                     f'<rect x="{-w/2:.1f}" y="{-h/2:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{h/2:.1f}" '
@@ -3170,6 +3315,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # point labels on top of everything else (their halo keeps them
     # readable where they have to cross a line)
     parts.extend(poi_star_svg)
+    parts.extend(river_label_svg)
     parts.extend(point_leader_svg)
     parts.extend(point_label_svg)
 
@@ -3232,10 +3378,12 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
         wsrj = wb['River Junctions']
         rj_header = [c.value for c in wsrj[1]]
         ridx = {h: i for i, h in enumerate(rj_header)}
+        rj_latlon = {}
         for row in wsrj.iter_rows(min_row=2, values_only=True):
             rid = row[ridx.get('River Junction ID', 0)]
             lat, lon = row[ridx.get('Latitude')], row[ridx.get('Longitude')]
             if rid and lat is not None:
+                rj_latlon[rid] = (lat, lon)
                 x = (lon - centre_lon) * cos_lat * UNIT_PER_DEGREE
                 y = (centre_lat - lat) * UNIT_PER_DEGREE
                 river_pos[rid] = (x, y)
@@ -3277,7 +3425,8 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
                 elif pt['category'] != 'brug (rivier)':
                     bad_rows.append(f"  {fid} -> {tid} ({river}): {node_id} \"{pt['name']}\" "
                                      f"has Category \"{pt['category']}\", not \"brug (rivier)\"")
-            river_segs.append({'from': fid, 'to': tid})
+            river_segs.append({'from': fid, 'to': tid,
+                               'name': local_river_name(river, fid, tid, rj_latlon, point_by_id, junctions)})
         if bad_rows:
             raise SystemExit("River Segments references point(s) that aren't river bridges "
                               "or River Junctions:\n" + "\n".join(bad_rows))
@@ -3292,11 +3441,12 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
                 border_node_pos[bnid] = (x, y)
 
     ambiguous = []
+    corridor = corridor_pairs(xlsx_path)
     svg, road_colours, width, height, segments_geo, label_stats = render_map(
         junctions, segments, pos, roads, points, border_data or {}, border_node_pos,
         river_data={'segments': river_segs, 'pos': river_pos} if river_segs else None,
         ambiguous_crossings=ambiguous, tube_style_hierarchies=tube_style_hierarchies, pois=pois,
-        regions=regions, tube_angles=tube_angles, cities=cities, terrain=terrain,
+        regions=regions, tube_angles=tube_angles, cities=cities, terrain=terrain, corridor=corridor,
     )
     segments_geo_json = json.dumps(segments_geo)
     legend_html = build_legend_html()
@@ -3330,7 +3480,7 @@ PRINT_FORCE_VISIBLE_CSS = (
 
 
 _PRINT_SCALED = ('POINT_FONT', 'POINT_SUB_FONT', 'MAP_POI_FONT', 'MAP_ROAD_FONT', 'JUNCTION_LABEL_FONT',
-                 'MAP_DIST_POINT_FONT', 'MAP_DIST_SEGMENT_FONT')
+                 'MAP_DIST_POINT_FONT', 'MAP_DIST_SEGMENT_FONT', 'MAP_RIVER_FONT')
 
 
 @contextlib.contextmanager
@@ -3400,10 +3550,23 @@ def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
     legend_svg_match = re.search(r'(<svg\b[^>]*>)(.*)(</svg>)', core['legend_html'], re.S)
     legend_h_match = re.search(r'viewBox="0 0 210 ([\d.]+)"', core['legend_html'])
     legend_h = float(legend_h_match.group(1)) if legend_h_match else 0
-    legend_pad = 20
-    legend_svg = (f'<svg x="{legend_pad}" y="{height - legend_h - legend_pad:.1f}"'
-                  + legend_svg_match.group(1)[4:] + legend_svg_match.group(2) + legend_svg_match.group(3)) \
-        if legend_svg_match else ''
+    # the legend at PRINT_LEGEND_SCALE (its text then about as large as the
+    # junction names), in whichever corner - bottom-left or top-right - has
+    # the least of the map's roads under it
+    lw, lh = 210 * PRINT_LEGEND_SCALE, legend_h * PRINT_LEGEND_SCALE
+    pad = 30
+    geo = json.loads(core['segments_geo_json'])
+    pts = [pt for seg in geo for pt in seg['poly']]
+    margin = 150     # labels stick out of the roads they belong to
+
+    def crowd(x0, y0):
+        return sum(1 for x, y in pts if x0 - margin <= x <= x0 + lw + margin and y0 - margin <= y <= y0 + lh + margin)
+
+    corners = [(pad, height - lh - pad), (width - lw - pad, pad)]       # bottom-left, top-right
+    lx, ly = min(corners, key=lambda c: crowd(*c))
+    legend_svg = (f'<svg x="{lx:.1f}" y="{ly:.1f}" width="{lw:.1f}" height="{lh:.1f}" viewBox="0 0 210 {legend_h:g}" '
+                  f'xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">'
+                  + legend_svg_match.group(2) + '</svg>') if legend_svg_match else ''
 
     svg_open, _, rest = core['svg'].partition('\n')
     rest = split_text_halos(rest)
@@ -3415,8 +3578,9 @@ def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
         f'<svg width="{pw_mm}mm" height="{ph_mm}mm" viewBox="0 0 {width:.0f} {height:.0f}" '
         f'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">\n'
         f'<style>{PRINT_FORCE_VISIBLE_CSS}</style>\n'
-        f'{legend_svg}\n'
-        f'{rest}'
+        # the legend over the map, in its emptiest corner: just before the
+        # drawing's own closing tag
+        + rest.rstrip()[:-len('</svg>')] + f'{legend_svg}\n</svg>\n'
     )
     return print_svg, core['stats']
 
@@ -3768,6 +3932,39 @@ DEFAULT_BRANCHES = [
     ["Kerpen", "Köln-West", "Frankfurter Kreuz", "Biebelried", "Feuchtwangen/Crailsheim", "Ulm/Elchingen"],  # A3/A7
     ["Weinsberg", "Leonberg"],  # A81
 ]
+
+# the main holiday route, highlighted on the Kaart as a translucent glow
+# behind its roads: 'main' is the shortest route between its two ends, each
+# chain in 'alternatives' the shortest route through those junctions in order
+CORRIDOR = dict(
+    main=("Vught", "Berwang"),            # A2, A61, A6/A5/A8/A7
+    alternatives=[
+        ["Walldorf", "Weinsberg", "Feuchtwangen/Crailsheim"],   # A6/A7
+        ["Weinsberg", "Leonberg"],                              # A6/A81/A8
+        ["Kerpen", "Köln-West", "Frankfurter Kreuz", "Biebelried",
+         "Feuchtwangen/Crailsheim", "Ulm/Elchingen"],           # bovenlangs: A4/A3/A7
+    ],
+)
+CORRIDOR_GLOW_COLOUR = "#FFC83D"
+CORRIDOR_GLOW_WIDTH = 30.0
+CORRIDOR_GLOW_LAYERS = 6
+
+
+def corridor_pairs(xlsx_path=None):
+    """{frozenset(junction pair): 'main' | 'alt'} for every segment of the
+    CORRIDOR routes (an empty dict when a name isn't found)."""
+    try:
+        junctions, segments, _sbp, _pe = load_data(xlsx_path or DEFAULT_XLSX)
+        G = build_graph(junctions, segments)
+        out = {}
+        for chain in CORRIDOR['alternatives']:
+            path, _ = build_main_route(G, [find_junction_by_name(junctions, n) for n in chain])
+            out.update({frozenset(e): 'alt' for e in zip(path, path[1:])})
+        path, _ = build_main_route(G, [find_junction_by_name(junctions, n) for n in CORRIDOR['main']])
+        out.update({frozenset(e): 'main' for e in zip(path, path[1:])})
+        return out
+    except SystemExit:
+        return {}
 # one tab per route in holidays.html, after the map. from: start (default
 # DEFAULT_FROM - "from" can't be a keyword argument, so these use dict
 # literals instead of dict(...) wherever they override it); to: destination;
