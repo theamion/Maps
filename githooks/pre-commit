@@ -1,6 +1,6 @@
 #!/bin/sh
 # Rebuilds holidays.html with mapmaking.py before every commit on main, plus
-# the printable map (holidays-kaart.svg and holidays-kaart.pdf, 2A0 portrait,
+# the printable map (holidays-kaart.svg and holidays-kaart.pdf, 4A0 portrait,
 # linked from the page's Weergave menu) and the route SVGs in ROUTE_SVGS
 # (route-vught-berwang.svg, route-vught-serfaus.svg), and adds them to that commit, so
 # each push to main publishes the current map on GitHub Pages.
@@ -14,7 +14,7 @@ root=$(git rev-parse --show-toplevel)
 echo "pre-commit: rebuilding holidays.html and the printable map (a few minutes) ..."
 if ! python3 "$root/mapmaking.py" --output "$root/holidays.html" \
         --print-svg "$root/holidays-kaart.svg" --print-pdf "$root/holidays-kaart.pdf" \
-        --print-paper 2A0 --print-orientation portrait --route-svg-dir "$root" > /dev/null; then
+        --print-paper 4A0 --print-orientation portrait --route-svg-dir "$root" > /dev/null; then
     echo "pre-commit: mapmaking.py failed, commit stopped (use --no-verify to commit without the page)." >&2
     exit 1
 fi

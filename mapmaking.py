@@ -58,6 +58,10 @@ JUNCTION_LABEL_FONT = 9   # map: junction name size
 PRINT_TEXT_SCALE = 1.9    # print version: every map text and brand badge this much larger
                           # (on screen you zoom in; on paper the text itself must be readable).
                           # On 2A0 portrait this gives ~2.2 mm point names and ~4.4 mm junction names.
+PRINT_CANVAS_SCALE = 1.41  # print version: the map's geometry this much more spread out (CANVAS_SCALE), while
+                           # text, markers and line widths keep their size - more room to place every label.
+                           # Paired with a sheet that is as much larger (4A0 instead of 2A0), so the text
+                           # keeps its printed size.
 BADGE_ZOOM_THRESHOLD = 4.5  # map: scale at which brand badges appear (names already show from 2.5x)
 # map: scale at which each declutter tier of bridge/tunnel/fuel MARKERS
 # appears (tier 0 shows even at the minimum zoom); see assign_declutter_tiers()
@@ -497,16 +501,9 @@ def label_block_svg(group_class, lines, box, ax, ay, leader, halo, leader_width)
     y = box[1]
     for text, size, fill, cls in lines:
         cls_attr = f' class="{cls}"' if cls else ''
-        # text is a string, or (string, (tail, tail fill, tail class)): the
-        # tail (e.g. a fuel stop's distance) as its own tspan, own toggle
-        tail = ''
-        if isinstance(text, tuple):
-            text, (t_text, t_fill, t_cls) = text
-            tail = (f'<tspan class="{t_cls}" fill="{t_fill}" font-weight="700">'
-                    f'{html_lib.escape(t_text, quote=False)}</tspan>')
         out.append(f'<text{cls_attr} x="{box[0]:.1f}" y="{y + size * BASELINE:.1f}" font-size="{size}" '
                    f'fill="{fill}" stroke="{halo}" stroke-width="{size * 0.3:.2f}" stroke-linejoin="round" '
-                   f'paint-order="stroke">{html_lib.escape(str(text), quote=False)}{tail}</text>')
+                   f'paint-order="stroke">{html_lib.escape(str(text), quote=False)}</text>')
         y += size * LINE_HEIGHT
     out.append('</g>')
     return leader_svg, ''.join(out)
@@ -1293,6 +1290,8 @@ def load_points_v2(wb, junctions):
             'order_on_segment': order_on_seg or 0,
             'notes': notes, 'length_m': length_m,
             'lat': row[idx.get('Latitude')], 'lon': row[idx.get('Longitude')],
+            'from_start_km': (row[idx['OSM DistanceFromStart (km)']]
+                              if 'OSM DistanceFromStart (km)' in idx else None),
             'brand': row[idx.get('Fuel brand')] if 'Fuel brand' in idx else None,
             'facilities': row[idx.get('Facilities')] if 'Facilities' in idx else None,
             'food_brand': row[idx.get('Food brand(s)')] if 'Food brand(s)' in idx else None,
@@ -1400,16 +1399,20 @@ def declutter_fractions(fracs, length_px, start_clear_px, end_clear_px, gap_px=P
     return {k: min(1.0, max(0.0, v / length_px)) for k, v in out.items()}
 
 
-def spot_on_line(placer, screen_poly, w, h):
+def spot_on_line(placer, screen_poly, w, h, lo=0.0, hi=1.0):
     """Where a label that sits ON a line (rotated along it, like the road
     numbers) goes: the spot overlapping the fewest other labels, markers and
     road numbers, nearest the middle among equals - and claimed once
     chosen. The label always stays on its own line, so it plainly belongs
     to that segment."""
     best = None
+    # lo..hi: the stretch of the line it must stay on (e.g. between two
+    # fuel stops), keeping clear of both ends
+    span = hi - lo
+    margin = 0.06 if span >= 1 else 0.15 * span
     for i in range(41):
-        frac = 0.5 + (i + 1) // 2 * 0.02 * (1 if i % 2 else -1)
-        if not 0.06 <= frac <= 0.94:
+        frac = lo + span / 2 + (i + 1) // 2 * 0.02 * span * (1 if i % 2 else -1)
+        if not lo + margin <= frac <= hi - margin:
             continue
         (x, y), ang = point_at_fraction_on_polyline(screen_poly, frac)
         angle = ang + 180 if ang > 90 or ang < -90 else ang
@@ -2886,15 +2889,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             # rather than a brand badge - it's an independent service area,
             # not tied to one fuel brand
             exit_suffix = f" (afrit {p['exit_number']:.0f})" if cat == 'autohof' and p.get('exit_number') else ''
-            dist_km = (haversine_km(fj['lat'], fj['lon'], p['lat'], p['lon'])
-                       if fj and fj.get('lat') is not None and p.get('lat') is not None else None)
             if info and info['mode'] == 'sided':
                 for sign, (side_word, entries) in info['sides'].items():
                     box, reach = marker_extent(sx, sy, ang, cat, 1, sign, p.get('length_m'))
                     if box:
                         placer.add_box(box)
                     point_marks.append(dict(p=p, sx=sx, sy=sy, ang=ang, cat=cat, side=sign,
-                                            box=box, reach=reach, badges=entries, dist_km=dist_km,
+                                            box=box, reach=reach, badges=entries,
                                             name_suffix=f" ({side_word.capitalize()})" + exit_suffix))
                 continue
             side = one_sided_marker_side(p, fj, tj) if cat in ('tankstation', 'autohof') and p['sides'] == 1 else 1
@@ -2903,7 +2904,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 placer.add_box(box)
             point_marks.append(dict(p=p, sx=sx, sy=sy, ang=ang, cat=cat, side=side,
                                     box=box, reach=reach, badges=(info['entries'] if info else []),
-                                    dist_km=dist_km, name_suffix=exit_suffix))
+                                    name_suffix=exit_suffix))
 
     # zoom-dependent declutter tiers for bridge/tunnel/fuel markers: which
     # zoom stage each one first appears at, so zoomed out shows a sparse
@@ -2949,11 +2950,6 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             continue
         display_name = p['name'] + pm.get('name_suffix', '')
         lines = [(display_name, POINT_FONT, '#4A4A47', '')]
-        if cat in ('tankstation', 'autohof') and pm.get('dist_km') is not None:
-            # its distance from the segment's From junction, in the label
-            # itself (shown with the distances toggle, and always on paper)
-            tail = (f" · {pm['dist_km']:.1f} km", '#B5442E', 'dist-label dist-point-label dist-fuel')
-            lines = [((display_name, tail), POINT_FONT, '#4A4A47', '')]
         badge_entries = pm.get('badges', []) if cat in ('tankstation', 'autohof') else []
         if cat == 'poi':
             group_class = 'poi'
@@ -2969,8 +2965,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         # not as a text line through label_block_svg
         badge_w, badge_h, _widths = map_icons.badge_row_metrics(badge_entries)
         name_h = sum(size * LINE_HEIGHT for _t, size, _c, _k in lines)
-        w = max([text_width(t if isinstance(t, str) else t[0] + t[1][0], size)
-                 for t, size, _c, _k in lines] + [badge_w])
+        w = max([text_width(t, size) for t, size, _c, _k in lines] + [badge_w])
         h = name_h + badge_h
         # one-sided fuel stations: label on the side the marker points to
         pref = pm['side'] if cat in ('tankstation', 'autohof') else 1
@@ -3082,6 +3077,33 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             parts.append(f'<path d="{d}" stroke="{colour}" stroke-width="{width_px:.1f}" fill="none"{dash} '
                          f'stroke-linecap="round" opacity="0.95"/>')
             # segment's total real distance, own colour/toggle
+            # the stretches junction -> fuel stop -> ... -> junction, each
+            # as a small red tag in the middle of its own stretch of line
+            fuel_here = [p for p in via_by_edge.get(seg['edge_id'], [])
+                         if (p['category'] or '').lower() in ('tankstation', 'autohof')]
+            if fuel_here and seg.get('dist_km') and len(screen_poly) >= 2:
+                seg_km = seg['dist_km']
+                stops = sorted((shown_frac.get(p['id'], p['pos_on_edge']),
+                                p['from_start_km'] if p.get('from_start_km') is not None
+                                else p['pos_on_edge'] * seg_km) for p in fuel_here)
+                # measured km can disagree slightly with Distance (km): keep
+                # every stop inside the segment and in km order
+                kms = sorted(min(max(k, 0.0), seg_km) for _f, k in stops)
+                stops = [(0.0, 0.0)] + [(f, k) for (f, _k), k in zip(stops, kms)] + [(1.0, seg_km)]
+                fl = MAP_DIST_POINT_FONT
+                for (fa, ka), (fb, kb) in zip(stops, stops[1:]):
+                    if fb - fa < 1e-6:
+                        continue      # two stops at one spot (e.g. both sides)
+                    leg = kb - ka
+                    label = f'{leg:.1f} km' if leg < 10 else f'{leg:.0f} km'
+                    w, h = text_width(label, fl) * 1.1 + fl * 0.8, fl * 1.35
+                    x, y, angle = spot_on_line(placer, screen_poly, w, h, fa, fb)
+                    dist_tags.append(
+                        f'<g class="dist-label dist-fuel-leg" transform="translate({x:.1f} {y:.1f}) rotate({angle:.1f})">'
+                        f'<rect x="{-w/2:.1f}" y="{-h/2:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{h/2:.1f}" '
+                        f'fill="#fff" stroke="#B5442E" stroke-width="{fl*0.12:.2f}"/>'
+                        f'<text x="0" y="{fl*0.36:.1f}" font-size="{fl:g}" fill="#B5442E" font-weight="bold" '
+                        f'text-anchor="middle">{label}</text></g>')
             if seg.get('dist_km') is not None and len(screen_poly) >= 2:
                 f = MAP_DIST_SEGMENT_FONT
                 label = f'{seg["dist_km"]:.0f} km'
@@ -3295,15 +3317,15 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
 # makes every zoom-gated label/badge/marker-tier from the interactive page (see
 # build_map()'s <style>) show unconditionally, since a print sheet has no zoom
 # levels - everything that would ever be shown on screen should be on the page.
-PAPER_SIZES_MM = {'2A0': (1189, 1682), 'A0': (841, 1189), 'A1': (594, 841), 'A2': (420, 594), 'A3': (297, 420)}
+PAPER_SIZES_MM = {'4A0': (1682, 2378), '2A0': (1189, 1682), 'A0': (841, 1189), 'A1': (594, 841), 'A2': (420, 594), 'A3': (297, 420)}
 PRINT_FORCE_VISIBLE_CSS = (
     '.zoom-point-label, .brand-badge, .poi, .bridge-label,'
     ' .marker-tier-1, .marker-tier-2, .marker-tier-3, .marker-tier-4 { display: block; }'
     ' .bridge-length-label { display: block; }'
     ' .debug-label, .dist-label { display: none; }'
-    # junction-to-junction and junction-to-fuel-stop distances on paper,
-    # not those of bridges and tunnels
-    ' .dist-label.dist-segment-label, .dist-label.dist-fuel { display: inline; }'
+    # junction-to-junction distances and the stretches between fuel stops
+    # on paper, not the distances of bridges and tunnels
+    ' .dist-label.dist-segment-label, .dist-label.dist-fuel-leg { display: inline; }'
 )
 
 
@@ -3348,14 +3370,22 @@ def split_text_halos(svg):
 
 
 def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_hierarchies=None,
-                     tube_angles=None, paper='A1', orientation='landscape', text_scale=PRINT_TEXT_SCALE):
+                     tube_angles=None, paper='A1', orientation='landscape', text_scale=PRINT_TEXT_SCALE,
+                     canvas_scale=PRINT_CANVAS_SCALE):
     """Builds a standalone, fully-detailed print SVG of the geography-preserving
     map: every zoom-gated element forced visible, the legend composited into
     the drawing itself (not a floating HTML overlay), sized to the given ISO
     paper size (physical mm) so it prints, or converts to PDF, at that exact
     size with the full map visible at once - like a traditional printed map."""
-    with scaled_map_text(text_scale):
-        core = _build_map_core(xlsx_path, title, tube_style_hierarchies, tube_angles, landscape=False)
+    global CANVAS_SCALE
+    saved_canvas = CANVAS_SCALE
+    try:
+        # the map spread out over a larger drawing; text etc. keep their size
+        CANVAS_SCALE = saved_canvas * canvas_scale
+        with scaled_map_text(text_scale):
+            core = _build_map_core(xlsx_path, title, tube_style_hierarchies, tube_angles, landscape=False)
+    finally:
+        CANVAS_SCALE = saved_canvas
     width, height = core['width'], core['height']
 
     pw_mm, ph_mm = PAPER_SIZES_MM[paper]
@@ -5632,6 +5662,10 @@ def main():
     mg.add_argument('--print-text-scale', type=float, default=PRINT_TEXT_SCALE,
                     help=f'how much larger every map text and brand badge is in the print version '
                          f'(default {PRINT_TEXT_SCALE})')
+    mg.add_argument('--print-canvas-scale', type=float, default=PRINT_CANVAS_SCALE,
+                    help=f'how much more spread out the map itself is in the print version, with text and '
+                         f'markers at the same size: more room for labels (default {PRINT_CANVAS_SCALE}; pair '
+                         f'it with a sheet that is as much larger)')
     mg.add_argument('--print-orientation', choices=['portrait', 'landscape'], default='landscape',
                     help='sheet orientation for --print-svg/--print-pdf (default landscape)')
 
@@ -5675,7 +5709,7 @@ def main():
         print_svg, _print_stats = build_print_svg(
             xlsx_path=args.xlsx, title=args.map_title, tube_angles=tube_angles,
             tube_style_hierarchies=tube_style, paper=args.print_paper, orientation=args.print_orientation,
-            text_scale=args.print_text_scale)
+            text_scale=args.print_text_scale, canvas_scale=args.print_canvas_scale)
         if args.print_svg:
             with open(args.print_svg, 'w', encoding='utf-8') as f:
                 f.write(print_svg)

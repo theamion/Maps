@@ -35,8 +35,8 @@ https://github.com/theamion/Maps.
 
 A git hook in `githooks/pre-commit` runs `mapmaking.py` before every commit on
 `main` and adds the fresh `holidays.html` to that commit, together with the
-printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (2A0
-portrait, 119 × 168 cm, with every bridge, tunnel, fuel-station and
+printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (4A0
+portrait, 168 × 238 cm, with every bridge, tunnel, fuel-station and
 point-of-interest name and brand logo readable; without the landscape layer). The page links to both under
 **Weergave → Downloaden**, and they are published at
 https://theamion.github.io/Maps/holidays-kaart.pdf and
@@ -146,8 +146,9 @@ seconds per route tab.
 | `--tube-relaxed` | off | Allow a looser 16-angle set for tube-style bends (every 30°, plus the diagonals) instead of the strict Underground convention (multiples of 45° only) |
 | `--print-svg PATH` | off | Also write the print version of the map as an SVG to `PATH` (see "Print version") |
 | `--print-pdf PATH` | off | Also write the print version as a PDF to `PATH` (needs `cairosvg`) |
-| `--print-paper` | `A1` | Paper size of the print version: `A0`, `A1`, `A2` or `A3` |
+| `--print-paper` | `A1` | Paper size of the print version: `4A0`, `2A0`, `A0`, `A1`, `A2` or `A3` |
 | `--print-orientation` | `landscape` | `landscape` or `portrait` |
+| `--print-canvas-scale` | `1.41` | How much more spread out the map is in the print version, with text and markers at the same size (see "Print version") |
 | **Route tab** | | |
 | `--from` / `--to` | `Vught` / `ROUTE_TABS` | Start and end junction names |
 | `--via` | none | Comma-separated junctions the main route must pass, in order |
@@ -216,19 +217,30 @@ python3 mapmaking.py --print-svg kaart-A0.svg --print-paper A0   # A0 landscape 
 - Text is enlarged for paper: on screen you zoom in, on paper the text itself
   must be readable. Every map text and brand badge is drawn
   `--print-text-scale` times larger (default `PRINT_TEXT_SCALE` = 1.9), and the
-  labels are placed at that size, so nothing overlaps. On 2A0 portrait that
-  gives point names of about 2.2 mm and junction names of about 4.4 mm. On a
-  smaller sheet, raise the scale (for example 2.6 on A0), at the cost of
+  labels are placed at that size, so nothing overlaps.
+- The map itself is spread out more than on screen: `--print-canvas-scale`
+  (default `PRINT_CANVAS_SCALE` = 1.41) multiplies `CANVAS_SCALE` for the
+  print version only, so junctions, roads and points lie that much further
+  apart while text, markers and line widths keep their size. That leaves more
+  room to place each label close to what it names. The sheet grows by the same
+  factor (4A0 instead of 2A0), so the printed text stays the same size: point
+  names of about 2.2 mm and junction names of about 4.4 mm. On a smaller sheet,
+  lower the canvas scale (1 for 2A0) or raise the text scale, at the cost of
   longer leader lines in dense areas.
-- `--print-paper` accepts 2A0, A0, A1, A2 and A3.
+- `--print-paper` accepts 4A0, 2A0, A0, A1, A2 and A3.
 - There are no zoom levels on paper, so everything that appears on screen at
   some zoom level is always shown: fuel-station, bridge and tunnel names, brand
   badges, points of interest, every marker tier, and the length of every
-  bridge and tunnel. Debug IDs are left out. Of the distances, the
-  junction-to-junction distances (a small tag on the line itself, outlined in
-  the road's colour) and each fuel stop's distance from its segment's From
-  junction (at the end of its name, as on screen with Afstanden on) are
-  shown; the distances of bridges and tunnels are not.
+  bridge and tunnel. Debug IDs are left out. Of the distances, two kinds are
+  shown; the distances of bridges and tunnels are not:
+  - each segment's total distance, as a blue tag on the line itself, outlined
+    in the road's colour;
+  - on a segment with fuel stops (tankstation or Autohof), the distance of
+    each stretch between them (junction -> stop -> stop -> junction), as a red
+    tag in the middle of that stretch of line. These come from the stop's
+    measured `OSM DistanceFromStart (km)` where there is one, otherwise from
+    its position on the segment, the same way the route diagram does it.
+  On screen the same tags appear with Afstanden on.
 - The legend is drawn into the bottom-left corner of the map itself.
 - `holidays.html` is still written as usual. The print options only add a file.
   When the PDF/SVG are written next to `holidays.html`, the page links to them
