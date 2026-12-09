@@ -211,6 +211,17 @@ Leonberg) and the northern A4/A3/A7 (Kerpen → Frankfurter Kreuz → Biebelried
 Feuchtwangen/Crailsheim → Ulm). Each chain is the shortest route through its
 junctions, in order. The glow is in the print version too.
 
+Between two bridges close together on the same road (a river that crosses
+a motorway twice), a mild bow would lie right on that road. A river's bow
+therefore also has to keep `RIVER_CLEARANCE` from every road away from its
+own bridges (`RIVER_END_FREE`), and grows until it does.
+
+Which roads a river really crosses can be checked against OpenStreetMap: lay
+the river's OSM line over the OSRM route of every segment nearby and see
+whether each crossing has a river bridge on that segment. That is how the
+Maas (Maasbrug bij Boxmeer on the A77), the Inn (13 bridges from Ried im
+Oberinntal to Rosenheim) and the Donau (Elchingen on the A7) were completed.
+
 A river can only stay continuous when every road it really passes under has a
 river bridge in the Points tab (category `brug (rivier)`, the right `Edge ID`)
 and that bridge is in the river's chain in `River Segments`. A missing or

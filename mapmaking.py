@@ -1859,26 +1859,36 @@ def sample_quadratic_bezier(p1, control, p2, n=14):
 
 def river_bow_control(a, b, road_polylines, max_tries=12):
     """A river never runs exactly straight (real rivers curve) and must
-    never illegally cross a road except at its own two endpoints. Starts
-    with a mild default bow for the organic look; if that crosses a road,
-    grows the bow (alternating sides) until clear."""
+    never illegally cross a road except at its own two endpoints - nor run
+    right alongside one: between two bridges on the same road a mild bow
+    would lie on that road for its whole length. Starts with a mild default
+    bow for the organic look; if that crosses a road or stays within
+    RIVER_CLEARANCE of one (away from its own bridges), grows the bow
+    (alternating sides) until clear. A bow that only crosses nothing is
+    the fallback."""
     dx, dy = b[0]-a[0], b[1]-a[1]
     length = math.hypot(dx, dy) or 1
     perp = (-dy/length, dx/length)
     mx, my = (a[0]+b[0])/2, (a[1]+b[1])/2
     base_bow = max(0.08, length * 0.08)
     skip_near = [a, b]
-    for sign in (1, -1):
-        control = (mx + perp[0]*base_bow*sign, my + perp[1]*base_bow*sign)
-        if not path_crosses_roads(sample_quadratic_bezier(a, control, b), road_polylines, skip_near, tol=0.1):
-            return control
-    for attempt in range(1, max_tries+1):
+    # only the roads near this stretch matter (keeps this fast)
+    reach = base_bow + 0.1 * max_tries + RIVER_CLEARANCE
+    lo_x, hi_x = min(a[0], b[0]) - reach, max(a[0], b[0]) + reach
+    lo_y, hi_y = min(a[1], b[1]) - reach, max(a[1], b[1]) + reach
+    near = [poly for poly in road_polylines
+            if any(lo_x <= x <= hi_x and lo_y <= y <= hi_y for x, y in poly)]
+    fallback = None
+    for bow in [base_bow] + [base_bow + 0.1 * k for k in range(1, max_tries + 1)]:
         for sign in (1, -1):
-            bow = base_bow + 0.1*attempt
             control = (mx + perp[0]*bow*sign, my + perp[1]*bow*sign)
-            if not path_crosses_roads(sample_quadratic_bezier(a, control, b), road_polylines, skip_near, tol=0.1):
+            path = sample_quadratic_bezier(a, control, b)
+            if path_crosses_roads(path, near, skip_near, tol=0.1):
+                continue
+            if not route_too_close(path, near, skip_near, clearance=RIVER_CLEARANCE, free=RIVER_END_FREE):
                 return control
-    return (mx + perp[0]*base_bow, my + perp[1]*base_bow)
+            fallback = fallback or control
+    return fallback or (mx + perp[0]*base_bow, my + perp[1]*base_bow)
 
 
 # ------------------------------------------------------ line routing ---
@@ -1900,6 +1910,8 @@ ROUTE_TURN_COST = 4.0     # borders: cost of a 90-degree bend (keeps them simple
 ROUTE_END_TURN_COST = 30.0  # borders: extra cost of a bend right at a crossing, fading out...
 ROUTE_END_TURN_REACH = 0.3  # ...over this share of the border's length, so bends drift to the middle
 BORDER_CLEARANCE = 0.12   # borders keep at least this far from roads, rivers and other borders
+RIVER_CLEARANCE = 0.12    # a river's bow keeps at least this far from roads, except near its own bridges
+RIVER_END_FREE = 0.25     # ...within this distance of its bridges (where it crosses its road)
 BORDER_END_FREE = 0.25    # ...except this close to their own endpoints (a crossing sits on a road)
 
 
