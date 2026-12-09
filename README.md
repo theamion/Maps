@@ -532,6 +532,22 @@ instead of geographic ones, and reuses the same 87-colour `PALETTE` - so it
 gets the same collision-aware assignment, including the `PINNED_COLOURS`
 navy for A2/A61/A7.
 
+### Junction names (Kaart)
+
+`place_label()` tries spots all around a junction (right, left, the four
+diagonals, above, below) at increasing distances. Each spot is anchored the way
+it reads: a name on the left ends at the junction, one above or below is centred
+on it. The spot with the lowest score wins:
+
+- overlapping another junction name costs most, and so does a road number or a
+  junction circle;
+- then each road or river line the name would cover, including the junction's
+  own roads, so a name goes to the side its roads leave free;
+- then a little for distance, and for direction: right, then left, then the
+  diagonals, then above or below.
+
+A name that ends up far out gets a dashed leader line to its junction.
+
 ### Labels for bridges, tunnels and fuel stations
 
 In both tabs these labels never overlap each other, junction names or markers,
