@@ -35,6 +35,7 @@ import json
 import math
 import os
 import re
+import sys
 from collections import Counter, defaultdict
 
 import networkx as nx
@@ -1043,7 +1044,8 @@ def local_river_name(river, fid, tid, rj_latlon, point_by_id, junctions):
     junctions in a single country count, not border crossings)."""
     if not river:
         return None
-    ends = [rj_latlon.get(i) or ((point_by_id[i]['lat'], point_by_id[i]['lon']) if i in point_by_id else None)
+    ends = [rj_latlon.get(i) or ((point_by_id[i]['lat'], point_by_id[i]['lon']) if i in point_by_id else
+                                 (junctions[i]['lat'], junctions[i]['lon']) if i in junctions else None)
             for i in (fid, tid)]
     ends = [e for e in ends if e and e[0] is not None]
     if not ends:
@@ -1857,15 +1859,15 @@ def sample_quadratic_bezier(p1, control, p2, n=14):
     return pts
 
 
-def river_bow_control(a, b, road_polylines, max_tries=12):
+def river_bow_controls(a, b, road_polylines, max_tries=12):
     """A river never runs exactly straight (real rivers curve) and must
     never illegally cross a road except at its own two endpoints - nor run
     right alongside one: between two bridges on the same road a mild bow
-    would lie on that road for its whole length. Starts with a mild default
-    bow for the organic look; if that crosses a road or stays within
-    RIVER_CLEARANCE of one (away from its own bridges), grows the bow
-    (alternating sides) until clear. A bow that only crosses nothing is
-    the fallback."""
+    would lie on that road for its whole length. Returns bow control points
+    in order of preference: on either side, from a mild default bow growing
+    outward - those that cross no road and keep RIVER_CLEARANCE from roads
+    (away from its own bridges) first, then those that only cross nothing,
+    then the rest."""
     dx, dy = b[0]-a[0], b[1]-a[1]
     length = math.hypot(dx, dy) or 1
     perp = (-dy/length, dx/length)
@@ -1878,17 +1880,18 @@ def river_bow_control(a, b, road_polylines, max_tries=12):
     lo_y, hi_y = min(a[1], b[1]) - reach, max(a[1], b[1]) + reach
     near = [poly for poly in road_polylines
             if any(lo_x <= x <= hi_x and lo_y <= y <= hi_y for x, y in poly)]
-    fallback = None
+    best, okay, rest = [], [], []
     for bow in [base_bow] + [base_bow + 0.1 * k for k in range(1, max_tries + 1)]:
         for sign in (1, -1):
             control = (mx + perp[0]*bow*sign, my + perp[1]*bow*sign)
             path = sample_quadratic_bezier(a, control, b)
             if path_crosses_roads(path, near, skip_near, tol=0.1):
-                continue
-            if not route_too_close(path, near, skip_near, clearance=RIVER_CLEARANCE, free=RIVER_END_FREE):
-                return control
-            fallback = fallback or control
-    return fallback or (mx + perp[0]*base_bow, my + perp[1]*base_bow)
+                rest.append(control)
+            elif route_too_close(path, near, skip_near, clearance=RIVER_CLEARANCE, free=RIVER_END_FREE):
+                okay.append(control)
+            else:
+                best.append(control)
+    return best + okay + rest
 
 
 # ------------------------------------------------------ line routing ---
@@ -1910,8 +1913,10 @@ ROUTE_TURN_COST = 4.0     # borders: cost of a 90-degree bend (keeps them simple
 ROUTE_END_TURN_COST = 30.0  # borders: extra cost of a bend right at a crossing, fading out...
 ROUTE_END_TURN_REACH = 0.3  # ...over this share of the border's length, so bends drift to the middle
 BORDER_CLEARANCE = 0.12   # borders keep at least this far from roads, rivers and other borders
+BORDER_DIAGONAL_STUB = 0.45  # a border that can't reach a crossing orthogonally may end in a diagonal leg this long
 RIVER_CLEARANCE = 0.12    # a river's bow keeps at least this far from roads, except near its own bridges
 RIVER_END_FREE = 0.25     # ...within this distance of its bridges (where it crosses its road)
+RIVER_NEAR_COST = 12.0    # A*: extra cost of a cell within RIVER_CLEARANCE of a road (rivers keep off roads)
 BORDER_END_FREE = 0.25    # ...except this close to their own endpoints (a crossing sits on a road)
 
 
@@ -2013,7 +2018,8 @@ class ObstacleGrid:
                 self.hard.update(seen)
 
 
-def astar_route(a, b, grid, orthogonal, max_expand=3000000, free_cells=None, calm_ends=False):
+def astar_route(a, b, grid, orthogonal, max_expand=3000000, free_cells=None, calm_ends=False,
+                near_grid=None, near_cost=0.0, near_free_cells=0.0):
     """Cheapest grid path from a to b. Obstacle cells cost ROUTE_CROSS_COST
     to enter, except within ROUTE_END_FREE of a or b. orthogonal=True:
     4-way moves with a cost per bend (borders); else 8-way moves (rivers).
@@ -2035,6 +2041,12 @@ def astar_route(a, b, grid, orthogonal, max_expand=3000000, free_cells=None, cal
 
     def enter_cost(c):
         if grid.cells.get(c, 0) == 0:
+            # near_grid: cells right next to a road cost a little, so a river
+            # doesn't hug a road where it has room (except near its ends)
+            if near_grid is not None and near_grid.cells.get(c, 0) and \
+                    math.hypot(c[0]-s[0], c[1]-s[1]) > near_free_cells and \
+                    math.hypot(c[0]-t[0], c[1]-t[1]) > near_free_cells:
+                return near_cost
             return 0.0
         r = min(free_r, ROUTE_END_FREE_CELLS) if c in grid.hard else free_r
         if math.hypot(c[0]-s[0], c[1]-s[1]) <= r or math.hypot(c[0]-t[0], c[1]-t[1]) <= r:
@@ -2158,20 +2170,100 @@ def _chaikin(pts, rounds=3):
     return pts
 
 
-def route_river(a, b, obstacles, grid):
+def path_side(path, at_start, bridge):
+    """Which side (+1/-1) of the road through `bridge` the river path lies
+    on a little way after leaving (at_start) or before reaching that end -
+    0 when it is still (nearly) on the road there, which counts as neither
+    side: a river that runs along its road up to the bridge doesn't visibly
+    cross it. `bridge` is (point, unit tangent), or (point, ('corner', ray1,
+    ray2)) for a junction where two roads meet at an angle (a border
+    crossing that is a bridge too): there one side is the sector between
+    the two rays, the other side the rest."""
+    (bx, by), tangent = bridge
+    pts = path[1:] if at_start else path[-2::-1]
+    # measured twice, close to the bridge and a bit further: a river that
+    # hooks around the bridge (one side close by, the other further out)
+    # doesn't really cross there either
+    sides = set()
+    length = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(path, path[1:]))
+    for reach in (min(0.15, 0.3 * length), min(0.4, 0.45 * length)):
+        px, py = pts[-1]
+        for px, py in pts:
+            if math.hypot(px - bx, py - by) > reach:
+                break
+        sides.add(_side_at(px, py, bx, by, tangent))
+    return sides.pop() if len(sides) == 1 else 0
+
+
+def _side_at(px, py, bx, by, tangent):
+    if tangent[0] == 'corner':
+        _tag, (r1x, r1y), (r2x, r2y) = tangent
+        ang = lambda x, y: math.atan2(y, x)
+        a1, a2, ap = ang(r1x, r1y), ang(r2x, r2y), ang(px - bx, py - by)
+        sweep = (a2 - a1) % (2 * math.pi)
+        if sweep > math.pi:                       # the sector between them: the smaller one
+            a1, a2, sweep = a2, a1, 2 * math.pi - sweep
+        rel = (ap - a1) % (2 * math.pi)
+        near_ray = min(rel, abs(rel - sweep), 2 * math.pi - rel) < math.radians(8)
+        if near_ray:
+            return 0
+        return 1 if rel < sweep else -1
+    tx, ty = tangent
+    cross = tx * (py - by) - ty * (px - bx)
+    if abs(cross) < 0.025:
+        return 0
+    return 1 if cross > 0 else -1
+
+
+def route_river(a, b, obstacles, grid, a_bridge=None, b_bridge=None, near_grid=None):
     """A river from a to b as a polyline: the classic gentle bow when it is
-    free, else an A* path around the obstacles, smoothed into a curve."""
+    free, else an A* path around the obstacles, smoothed into a curve.
+
+    a_bridge / b_bridge: (point, road tangent, required side) when that end
+    is a river bridge the river already reaches from one side - it must
+    then continue on the OTHER side (required side), or it wouldn't really
+    cross its road there. Of all candidates, one that crosses no road (a
+    river may only cross a road at a bridge) and leaves/reaches its bridges
+    on the required sides wins; crossing nothing comes first."""
     ends = [a, b]
-    bow = sample_quadratic_bezier(a, river_bow_control(a, b, obstacles), b, n=24)
-    if route_crossings(bow, obstacles, ends) == 0:
-        return bow
-    cells = astar_route(a, b, grid, orthogonal=False)
-    if not cells:
-        return bow
-    pulled = _string_pull(cells, obstacles, ends)
-    smooth = _chaikin(pulled)
-    best = min((smooth, pulled, bow), key=lambda p: route_crossings(p, obstacles, ends))
-    return best
+
+    def sides_ok(path):
+        return ((a_bridge is None or path_side(path, True, a_bridge[:2]) == a_bridge[2]) and
+                (b_bridge is None or path_side(path, False, b_bridge[:2]) == b_bridge[2]))
+
+    candidates = [sample_quadratic_bezier(a, c, b, n=24)
+                  for c in river_bow_controls(a, b, obstacles)]
+    ok = [c for c in candidates if sides_ok(c)]
+    clear = [c for c in ok if route_crossings(c, obstacles, ends) == 0]
+    if clear:
+        return clear[0]
+    # A*: start and end just beside each bridge, on its required side
+    def beside(p, bridge):
+        if bridge is None:
+            return p
+        tangent, sign = bridge[1], bridge[2]
+        d = ROUTE_CELL * 1.5
+        if tangent[0] == 'corner':
+            (r1x, r1y), (r2x, r2y) = tangent[1], tangent[2]
+            mx, my = r1x + r2x, r1y + r2y            # into the sector between the rays...
+            n = math.hypot(mx, my) or 1
+            mx, my = mx / n * sign, my / n * sign    # ...or straight away from it
+            return (p[0] + mx * d, p[1] + my * d)
+        tx, ty = tangent
+        return (p[0] - ty * sign * d, p[1] + tx * sign * d)
+    a2, b2 = beside(a, a_bridge), beside(b, b_bridge)
+    cells = astar_route(a2, b2, grid, orthogonal=False, near_grid=near_grid, near_cost=RIVER_NEAR_COST,
+                        near_free_cells=RIVER_END_FREE / ROUTE_CELL)
+    found = list(candidates)
+    if cells:
+        pulled = _string_pull(cells, obstacles, ends)
+        if a2 != a:
+            pulled = [a] + pulled
+        if b2 != b:
+            pulled = pulled + [b]
+        found = [_chaikin(pulled), pulled] + found
+    # crossing no road first, then the sides
+    return min(found, key=lambda p: (route_crossings(p, obstacles, ends), not sides_ok(p)))
 
 
 def route_border(a, b, obstacles, borders, grid, first_try=None):
@@ -2215,6 +2307,33 @@ def route_border(a, b, obstacles, borders, grid, first_try=None):
             valid.append(path)
         else:
             candidates.append(path)
+    if not valid:
+        # a crossing that can only be reached diagonally (e.g. a road
+        # arriving horizontally, another leaving vertically and a river in
+        # the corner between them): allow one short diagonal leg at either
+        # end, the rest of the border orthogonal as usual
+        S = BORDER_DIAGONAL_STUB
+        for at_b in (True, False):
+            e0 = b if at_b else a
+            for ux, uy in ((0.7071, 0.7071), (0.7071, -0.7071), (-0.7071, 0.7071), (-0.7071, -0.7071)):
+                e = (e0[0] + ux * S, e0[1] + uy * S)
+                if at_b:
+                    shapes = [[a, (ax, e[1]), e], [a, (e[0], ay), e]]
+                    cells = astar_route(a, e, grid, orthogonal=True, free_cells=BORDER_END_FREE / ROUTE_CELL)
+                    if cells:
+                        shapes.append(_simplify_orthogonal(cells, a, e))
+                    paths = [_clean_orthogonal(sh) + [b] for sh in shapes]
+                else:
+                    shapes = [[e, (e[0], by), b], [e, (bx, e[1]), b]]
+                    cells = astar_route(e, b, grid, orthogonal=True, free_cells=BORDER_END_FREE / ROUTE_CELL)
+                    if cells:
+                        shapes.append(_simplify_orthogonal(cells, e, b))
+                    paths = [[a] + _clean_orthogonal(sh) for sh in shapes]
+                for path in paths:
+                    if route_crossings(path, everything, ends) == 0 and not too_close(path):
+                        valid.append(path)
+                    else:
+                        candidates.append(path)
     if valid:
         return max(valid, key=rank)
     return min(candidates, key=lambda p: (route_crossings(p, everything, ends), too_close(p)))
@@ -2766,19 +2885,155 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             poly = polylines.get(p['edge_id'])
             if p['id'] in river_pos and poly:
                 river_pos[p['id']] = point_at_fraction_on_polyline(poly, shown_frac.get(p['id'], p['pos_on_edge']))[0]
-        for seg in river_data.get('segments', []):
-            a, b = river_pos.get(seg['from']), river_pos.get(seg['to'])
-            if not a or not b:
+        # each bridge's road tangent there, and the side of its road the
+        # first river stretch routed to it lies on: the other stretch at
+        # that bridge must lie on the other side, or the river wouldn't
+        # cross its road there
+        bridge_tangent = {}
+        for p in points:
+            poly = polylines.get(p['edge_id'])
+            if p['id'] in river_pos and poly:
+                _pt, ang = point_at_fraction_on_polyline(poly, shown_frac.get(p['id'], p['pos_on_edge']))
+                bridge_tangent[p['id']] = (math.cos(math.radians(ang)), math.sin(math.radians(ang)))
+        # a border crossing in a river chain is the bridge itself: its
+        # "road" is the corner its two roads make there - the river has to
+        # come in on one side of that corner and leave on the other
+        for jid in [n for sg in river_data.get('segments', []) for n in (sg['from'], sg['to'])]:
+            if jid not in junctions or jid in bridge_tangent or jid not in pos:
                 continue
-            # rivers must never cross roads or EACH OTHER except where they
-            # actually meet (a bridge, or a shared River Junction endpoint -
-            # confluence or split), so each new river avoids every one drawn
-            sampled = route_river(a, b, road_polylines_list + river_sampled_polys, route_grid)
+            jx, jy = pos[jid]
+            away = []
+            for sg in segments:
+                poly = polylines.get(sg['edge_id'])
+                if not poly or jid not in (sg['from'], sg['to']):
+                    continue
+                q = poly[1] if sg['from'] == jid else poly[-2]
+                d = math.hypot(q[0] - jx, q[1] - jy) or 1
+                away.append(((q[0] - jx) / d, (q[1] - jy) / d))
+            if len(away) >= 2:
+                # the two roads leave the junction as two rays: one side is
+                # the sector between them, the other side everything else
+                bridge_tangent[jid] = ('corner', away[0], away[1])
+        # chain order: each stretch after the one before it along its river,
+        # starting at a river's end (a node with one stretch). The side a
+        # river leaves its first bridge on is free; every bridge after that
+        # alternates - so on a long chain a free choice at one end can come
+        # out wrong at the other. A river network that still breaks a rule
+        # is routed again starting from another of its ends, and the run
+        # with fewer broken rules is kept.
+        segs_in = list(river_data.get('segments', []))
+        by_node = defaultdict(list)
+        for i, sg in enumerate(segs_in):
+            by_node[sg['from']].append(i); by_node[sg['to']].append(i)
+        comp = {}
+        for i0 in range(len(segs_in)):
+            if i0 in comp:
+                continue
+            stack = [i0]
+            while stack:
+                i = stack.pop()
+                if i in comp:
+                    continue
+                comp[i] = i0
+                for node in (segs_in[i]['from'], segs_in[i]['to']):
+                    stack.extend(j for j in by_node[node] if j not in comp)
+
+        # every junction as a small cross: a river may not run through a
+        # junction (it would cross its roads there without a bridge)
+        jr = 0.09
+        river_nodes = {n for sg in river_data.get('segments', []) for n in (sg['from'], sg['to'])}
+        # (not junctions that are river nodes themselves, tripoints, or
+        # junctions right next to a river's own bridge)
+        node_pts = [river_pos[n] for n in river_nodes if n in river_pos]
+        junction_marks = [line for (x, y) in (pos[jid] for jid in junctions
+                                              if jid in pos and jid not in river_nodes
+                                              and junctions[jid].get('jtype') != 'Tripoint'
+                                              and all(math.hypot(pos[jid][0] - q[0], pos[jid][1] - q[1]) > 0.25
+                                                      for q in node_pts))
+                          for line in ([(x - jr, y), (x + jr, y)], [(x, y - jr), (x, y + jr)])]
+        river_obstacles = road_polylines_list + junction_marks
+
+        def route_all(reverse_comps):
+            grid = ObstacleGrid()
+            for poly in river_obstacles:
+                grid.add(poly)
+            near = ObstacleGrid()
+            for poly in road_polylines_list:
+                near.add(poly, margin=RIVER_CLEARANCE)
+            order, done = [], set()
+            # start at the downstream end of a river (River Segments run
+            # downstream: a node only ever used as 'to'), so the free choice
+            # falls where the river leaves the map and the alternation runs
+            # back up to its source, which has nothing to cross anyway
+            as_from = {sg['from'] for sg in segs_in}
+            leaf_first = sorted(range(len(segs_in)), key=lambda i: (
+                min(len(by_node[segs_in[i]['from']]), len(by_node[segs_in[i]['to']])),
+                0 if segs_in[i]['to'] not in as_from else 1))
+            for i0 in leaf_first:
+                if i0 in done:
+                    continue
+                if comp[i0] in reverse_comps:     # start this network from its last end instead
+                    leaves = [i for i in leaf_first if comp[i] == comp[i0] and i not in done and
+                              min(len(by_node[segs_in[i]['from']]), len(by_node[segs_in[i]['to']])) == 1]
+                    i0 = leaves[-1] if leaves else i0
+                stack = [i0]
+                while stack:
+                    i = stack.pop()
+                    if i in done:
+                        continue
+                    done.add(i); order.append(i)
+                    for node in (segs_in[i]['from'], segs_in[i]['to']):
+                        stack.extend(j for j in by_node[node] if j not in done)
+            sides, routed, polys, bad = {}, [], [], defaultdict(list)
+            for i in order:
+                seg = segs_in[i]
+                a, b = river_pos.get(seg['from']), river_pos.get(seg['to'])
+                if not a or not b:
+                    continue
+                def bridge_req(node, p):
+                    if node not in bridge_tangent or node not in sides:
+                        return None
+                    return (p, bridge_tangent[node], -sides[node])
+                # rivers must never cross roads or EACH OTHER except where they
+                # actually meet (a bridge, or a shared River Junction endpoint -
+                # confluence or split), so each new river avoids every one drawn
+                sampled = route_river(a, b, river_obstacles + polys, grid,
+                                      a_bridge=bridge_req(seg['from'], a), b_bridge=bridge_req(seg['to'], b),
+                                      near_grid=near)
+                # what the rules couldn't prevent: a road crossed without a
+                # bridge, or a bridge the river doesn't cross its road at
+                n_cross = route_crossings(sampled, river_obstacles, [a, b])
+                if n_cross:
+                    which = [eid for eid, poly in polylines.items() if route_crossings(sampled, [poly], [a, b])]
+                    bad[comp[i]].append(f"river {seg['from']} -> {seg['to']}: crosses {n_cross} road(s) "
+                                        f"without a bridge: {which}")
+                for node, p, at_start in ((seg['from'], a, True), (seg['to'], b, False)):
+                    if node in bridge_tangent:
+                        side = path_side(sampled, at_start, (p, bridge_tangent[node]))
+                        if side == 0:
+                            bad[comp[i]].append(f"river {seg['from']} -> {seg['to']}: runs along its road "
+                                                f"at {node} instead of crossing it")
+                        elif node not in sides:
+                            sides[node] = side
+                        elif side == sides[node]:
+                            bad[comp[i]].append(f"river {seg['from']} -> {seg['to']}: does not cross "
+                                                f"its road at {node}")
+                routed.append((seg, sampled)); polys.append(sampled); grid.add(sampled)
+            return routed, bad, grid
+
+        routed, bad, route_grid = route_all(set())
+        if bad:
+            routed2, bad2, grid2 = route_all(set(bad))
+            if sum(map(len, bad2.values())) < sum(map(len, bad.values())):
+                routed, bad, route_grid = routed2, bad2, grid2
+        for msgs in bad.values():
+            for m in msgs:
+                print(m, file=sys.stderr)
+        for seg, sampled in routed:
             river_sampled_polys.append(sampled)
             river_poly_by_ends[(seg['from'], seg['to'])] = sampled
             if seg.get('name'):
                 river_named_polys.append((seg['name'], sampled))
-            route_grid.add(sampled)
             d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in sampled)
             river_svg_paths.append(
                 f'<path d="{d}" stroke="#7FB8E0" stroke-width="3.5" '
@@ -3449,6 +3704,11 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
                 continue
             for node_id in (fid, tid):
                 if node_id in river_junction_ids:
+                    continue
+                # a border crossing can be a bridge itself (the river is the
+                # border there), like the Grenztunnel Füssen is a tunnel
+                if junctions.get(node_id, {}).get('jtype') == 'BorderCrossing' and node_id in pos:
+                    river_pos[node_id] = pos[node_id]
                     continue
                 pt = point_by_id.get(node_id)
                 if pt is None:

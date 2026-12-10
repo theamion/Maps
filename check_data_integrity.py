@@ -61,18 +61,20 @@ def check_position_range(wb, sheet, col, id_col, errors):
 
 
 def check_river_segments(wb, points_by_id, river_junction_ids, errors):
+    jidx, jrows = sheet_rows(wb, "Junctions")
+    border_crossing_ids = {r[jidx["ID"]] for r in jrows if r[jidx["Junction type"]] == "BorderCrossing"}
     idx, rows = sheet_rows(wb, "River Segments")
     for row in rows:
         fid, tid, river = row[idx["From ID"]], row[idx["To ID"]], row[idx.get("River")]
         if not fid or not tid:
             continue
         for node_id in (fid, tid):
-            if node_id in river_junction_ids:
-                continue
+            if node_id in river_junction_ids or node_id in border_crossing_ids:
+                continue          # a border crossing can be the bridge itself
             pt = points_by_id.get(node_id)
             if pt is None:
                 errors.append(f"[River Segments] {fid} -> {tid} ({river}): "
-                              f"{node_id} is not a known Point ID or River Junction ID")
+                              f"{node_id} is not a known Point ID, River Junction ID or border crossing")
             elif pt["category"] != "brug (rivier)":
                 errors.append(f"[River Segments] {fid} -> {tid} ({river}): "
                               f"{node_id} \"{pt['name']}\" has Category \"{pt['category']}\", "

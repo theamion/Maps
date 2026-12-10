@@ -216,6 +216,29 @@ a motorway twice), a mild bow would lie right on that road. A river's bow
 therefore also has to keep `RIVER_CLEARANCE` from every road away from its
 own bridges (`RIVER_END_FREE`), and grows until it does.
 
+Two more rules hold at every river bridge:
+
+- the river has to cross its road there: the stretch arriving at a bridge and
+  the stretch leaving it lie on opposite sides of the road, checked close to
+  the bridge and a bit further away (a river that runs along the road up to
+  the bridge, or hooks around it, doesn't count). Rivers are routed from their
+  downstream end, where the river leaves the map, so the free choice of side
+  falls there and the alternation runs back up to the source; a river network
+  that still breaks a rule is routed again from another end;
+- a river may not run through a junction: every junction is a small obstacle
+  (except junctions that are river nodes themselves, tripoints, and junctions
+  right next to a river's own bridge).
+
+A border crossing can be a bridge itself, the way the Grenztunnel Füssen is a
+tunnel: a `BorderCrossing` junction may be a node in `River Segments` (the Inn
+at Kiefersfelden/Kufstein). There the two roads meeting at the junction form
+a corner, and the river has to come in on one side of that corner and leave
+on the other. A border that can only reach a crossing diagonally (a road
+arriving horizontally, another leaving vertically and a river in the corner)
+may end in one short diagonal leg (`BORDER_DIAGONAL_STUB`).
+
+The build prints every river stretch that still breaks one of these rules.
+
 Which roads a river really crosses can be checked against OpenStreetMap: lay
 the river's OSM line over the OSRM route of every segment nearby and see
 whether each crossing has a river bridge on that segment. That is how the
