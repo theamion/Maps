@@ -278,8 +278,9 @@ and tunnels (the A8 Albaufstieg/Albabstieg on the Drackensteiner Hang), the
 split and the merge are junctions (type `Split`, J227/J228), and each
 carriageway is its own segment between them, in its direction of travel, with
 its own points: `A8 (richting Ulm)` (E0311) and `A8 (richting Stuttgart)`
-(E0312). The road stays the A8 with its colour. Two segments between the same
-two junctions are drawn as a diamond: apart and back together, each
+(E0312). The road stays the A8 with its colour. Two segments with different
+road names between the same two junctions are drawn as a diamond (the same
+road twice is a duplicate, not a split): apart and back together, each
 carriageway on the side where its points really lie (`CARRIAGEWAY_SPREAD`).
 
 ### Print version (Kaart only)

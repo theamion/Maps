@@ -918,7 +918,9 @@ def split_carriageways(segments, polylines, junctions, points):
             pts_by_edge[p['edge_id']].append((p['lat'], p['lon']))
     out = dict(polylines)
     for pair, segs in by_pair.items():
-        if len(segs) != 2:
+        # only two carriageways named apart ("A8 (richting Ulm)" / "A8 (richting
+        # Stuttgart)"); the same road twice is a duplicate, not a split
+        if len(segs) != 2 or segs[0]['road'] == segs[1]['road']:
             continue
         a_id, b_id = segs[0]['from'], segs[0]['to']
         ja, jb = junctions.get(a_id), junctions.get(b_id)
@@ -3347,8 +3349,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         angle = ang + 180 if ang > 90 or ang < -90 else ang
         rw, rh = 6 + len(canon) * MAP_ROAD_FONT * 0.62, MAP_ROAD_FONT * 1.25
         placer.add_rotated_box(sx, sy, angle, -rw / 2, -rh * 0.7, rw, rh)
-        road_label_boxes.extend(LabelPlacer.rotated_boxes(sx, sy, angle, -rw / 2, -rh * 0.7, rw, rh))
-        occupied_label_boxes.append((sx - rw / 2, sy - rh, sx + rw / 2, sy + rh))
+        rot_boxes = LabelPlacer.rotated_boxes(sx, sy, angle, -rw / 2, -rh * 0.7, rw, rh)
+        road_label_boxes.extend(rot_boxes)
+        # the rotated label as it really lies, not its upright width: a slanted
+        # "B179" would otherwise claim a whole block beside a junction
+        occupied_label_boxes.extend(rot_boxes)
         colour = road_colours.get(canon, '#888')
         text_colour = complementary_colour(colour)
         road_label_svg.append(
