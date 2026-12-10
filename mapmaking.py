@@ -902,6 +902,55 @@ def parse_compass_direction(value):
     return COMPASS_ANGLES.get(str(value).strip().lower())
 
 
+def split_carriageways(segments, polylines, junctions, points):
+    """Two segments between the same two junctions are the two carriageways
+    of a road that splits (e.g. the A8 Albaufstieg/Albabstieg, each direction
+    on its own route with its own bridges and tunnels): drawn as a diamond -
+    apart from the split, side by side, together again at the merge - each
+    on the side its own points really lie on."""
+    by_pair = defaultdict(list)
+    for seg in segments:
+        if seg['edge_id'] in polylines:
+            by_pair[frozenset((seg['from'], seg['to']))].append(seg)
+    pts_by_edge = defaultdict(list)
+    for p in points:
+        if p.get('lat') is not None:
+            pts_by_edge[p['edge_id']].append((p['lat'], p['lon']))
+    out = dict(polylines)
+    for pair, segs in by_pair.items():
+        if len(segs) != 2:
+            continue
+        a_id, b_id = segs[0]['from'], segs[0]['to']
+        ja, jb = junctions.get(a_id), junctions.get(b_id)
+        if not ja or not jb or ja.get('lat') is None or jb.get('lat') is None:
+            continue
+        base = polylines[segs[0]['edge_id']]
+        A, B = base[0], base[-1]
+        dx, dy = B[0] - A[0], B[1] - A[1]
+        L = math.hypot(dx, dy) or 1
+        nx_, ny_ = -dy / L, dx / L
+        # real-world side of each carriageway's points relative to a -> b
+        k = math.cos(math.radians(ja['lat']))
+        def real_side(seg):
+            pts = pts_by_edge.get(seg['edge_id'])
+            if not pts:
+                return 0
+            plat = sum(q[0] for q in pts) / len(pts); plon = sum(q[1] for q in pts) / len(pts)
+            # screen y grows southwards, so latitude is flipped
+            ex, ey = (jb['lon'] - ja['lon']) * k, -(jb['lat'] - ja['lat'])
+            px, py = (plon - ja['lon']) * k, -(plat - ja['lat'])
+            return 1 if ex * py - ey * px > 0 else -1
+        sides = [real_side(sg) for sg in segs]
+        if sides[0] == sides[1]:          # no telling apart: just put them on either side
+            sides = [1, -1]
+        w = CARRIAGEWAY_SPREAD
+        for seg, sgn in zip(segs, sides):
+            poly = [A, (A[0] + dx * 0.25 + nx_ * w * sgn, A[1] + dy * 0.25 + ny_ * w * sgn),
+                    (A[0] + dx * 0.75 + nx_ * w * sgn, A[1] + dy * 0.75 + ny_ * w * sgn), B]
+            out[seg['edge_id']] = poly if seg['from'] == a_id else poly[::-1]
+    return out
+
+
 def build_road_polylines(junctions, segments, pos, roads, tube_style_hierarchies=None, angles_deg=None):
     """Straight line between each segment's two (already spine-adjusted)
     junction positions by default - bends come entirely from junction
@@ -1942,6 +1991,7 @@ RIVER_END_FREE = 0.25     # ...within this distance of its bridges (where it cro
 RIVER_NEAR_COST = 12.0    # A*: extra cost of a cell within RIVER_CLEARANCE of a road (rivers keep off roads)
 RIDGE_TOOTH_STEP = 7.0    # map: SVG units between the teeth along a mountain ridge
 BRIDGE_BAR_HALF = 6.5     # map: half the length of a bridge bar across its road (bar_svg), SVG units
+CARRIAGEWAY_SPREAD = 0.2  # map: how far apart (normalised units) split carriageways are drawn (split_carriageways)
 BORDER_END_FREE = 0.25    # ...except this close to their own endpoints (a crossing sits on a road)
 
 
@@ -2853,6 +2903,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                                      tube_style_hierarchies=tube_style_hierarchies, angles_deg=tube_angles)
     polylines = debundle_junction_overlaps(segments, polylines, roads, tube_style_hierarchies)
     polylines = resolve_road_crossings(segments, polylines, roads)
+    polylines = split_carriageways(segments, polylines, junctions, points)
     road_labels = assign_road_labels(segments, polylines, X, Y)
 
     parts = [f'<svg width="{width:.0f}" height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}" '

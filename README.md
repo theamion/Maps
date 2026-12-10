@@ -271,6 +271,17 @@ river bridge in the Points tab (category `brug (rivier)`, the right `Edge ID`)
 and that bridge is in the river's chain in `River Segments`. A missing or
 misplaced bridge forces the river across a road.
 
+### Split carriageways (Kaart)
+
+Where the two directions of a road take their own route with their own bridges
+and tunnels (the A8 Albaufstieg/Albabstieg on the Drackensteiner Hang), the
+split and the merge are junctions (type `Split`, J227/J228), and each
+carriageway is its own segment between them, in its direction of travel, with
+its own points: `A8 (richting Ulm)` (E0311) and `A8 (richting Stuttgart)`
+(E0312). The road stays the A8 with its colour. Two segments between the same
+two junctions are drawn as a diamond: apart and back together, each
+carriageway on the side where its points really lie (`CARRIAGEWAY_SPREAD`).
+
 ### Print version (Kaart only)
 
 Besides `holidays.html`, `mapmaking.py` can write the Kaart as a single sheet
