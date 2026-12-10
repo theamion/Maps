@@ -601,19 +601,23 @@ navy for A2/A61/A7.
 
 ### Junction names (Kaart)
 
-`place_label()` tries spots all around a junction (right, left, the four
-diagonals, above, below) at increasing distances. Each spot is anchored the way
-it reads: a name on the left ends at the junction, one above or below is centred
-on it. The spot with the lowest score wins:
+`place_label()` puts a junction's name, in this order of preference:
 
-- overlapping another junction name costs most, and so does a road number or a
-  junction circle;
-- then each road or river line the name would cover, including the junction's
-  own roads, so a name goes to the side its roads leave free;
-- then a little for distance, and for direction: right, then left, then the
-  diagonals, then above or below.
+1. upright, right or left beside the junction (a name on the left ends at it);
+2. slanted at 45 degrees along a diagonal: right up, right down, left up or
+   left down, starting or ending at the junction (Bichlbach, Köln-Ost, and
+   most junctions on a horizontal road, where the road itself takes the spots
+   right and left);
+3. failing both, the best of a ring of upright spots further out in all
+   eight directions, scored as before: overlapping a name, road number or
+   marker costs most, then each road or river line covered, then a little for
+   distance and direction. A name that ends up far out gets a dashed leader
+   line to its junction.
 
-A name that ends up far out gets a dashed leader line to its junction.
+A spot in steps 1 and 2 only counts when it overlaps nothing and covers no
+road or river line, the junction's own roads included, so a name goes to the
+side its roads leave free. A road number counts as it really lies, slanted
+along its road, not as an upright block.
 
 ### Labels for bridges, tunnels and fuel stations
 

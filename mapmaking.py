@@ -1609,51 +1609,85 @@ def boxes_overlap(a, b):
 
 
 def place_label(name, cx, cy, junction_r, occupied, font_size=None, close_dist=18, placer=None):
-    """A junction's name: the best of a ring of candidate spots around it
-    (right, left, the four diagonals, above, below), at increasing
-    distances. Each candidate is anchored the way it reads - a label on
-    the left ends at the junction, one above or below is centred on it -
-    and scored: overlapping an earlier label or road number costs most,
-    then every road/river line the text would cover (the junction's own
-    roads included - that's what puts a name on the side its roads leave
-    free), then a little for distance and for direction (right preferred,
-    then left, then the diagonals, then above/below). Returns the text's
-    start x and baseline y, and whether it sits far enough out to need a
-    leader line back to the junction."""
+    """A junction's name, in this order of preference:
+
+    1. upright, right or left beside the junction (a name on the left ends
+       at it);
+    2. slanted at 45 degrees along one of the four diagonals, starting
+       (right up/down) or ending (left up/down) at the junction;
+    3. failing both, the best of a ring of upright spots further out (all
+       eight directions), with a leader line back when it's far.
+
+    A spot "fits" when it overlaps no earlier label, road number or marker
+    and covers no road or river line (the junction's own roads included -
+    that's what puts a name on the side its roads leave free). Within a
+    step, closer comes before further and right before left. Returns the
+    text's start x and baseline y, whether it needs a leader line, and for
+    a slanted name (angle, cx, cy, boxes) to rotate it by around the
+    junction (else None)."""
     font_size = JUNCTION_LABEL_FONT if font_size is None else font_size
     k = font_size / 9.0          # bigger text (print) searches further out
     close_dist *= k
     w = estimate_text_width(name, font_size)
     h = font_size * 1.15
-    dirs = (  # name, unit x/y, direction penalty
-        ('E', 1, 0, 0), ('W', -1, 0, 3), ('NE', 0.75, -0.75, 4), ('SE', 0.75, 0.75, 4),
-        ('NW', -0.75, -0.75, 6), ('SW', -0.75, 0.75, 6), ('N', 0, -1, 7), ('S', 0, 1, 7))
+
+    def score(boxes):
+        """(overlaps, lines covered) of these boxes."""
+        hits = sum(1 for b in boxes for o in occupied if boxes_overlap(b, o))
+        seen = set()
+        if placer is not None:
+            if any(placer._hits_box(b, None) for b in boxes):
+                hits += 1
+            for b in boxes:
+                for cell in placer._cells(b):
+                    for seg in placer._lines[cell]:
+                        if id(seg) not in seen and _seg_hits_box(seg, b):
+                            seen.add(id(seg))
+        return hits, len(seen)
+
+    def upright(ux, uy, dist):
+        ax, ay = cx + ux * dist, cy + uy * dist
+        x0 = ax if ux > 0 else ax - w if ux < 0 else ax - w / 2
+        y0 = ay - h / 2 if uy == 0 else ay - h if uy < 0 else ay
+        return (x0, y0, x0 + w, y0 + h)
+
+    near = (junction_r + 4 * k, junction_r + 12 * k)
+
+    # 1. right or left beside it
+    for dist in near:
+        for ux in (1, -1):
+            box = upright(ux, 0, dist)
+            if score([box]) == (0, 0):
+                occupied.append(box)
+                return box[0], box[3] - h * 0.22, False, None
+
+    # 2. slanted 45 degrees: right up, right down, left up, left down
+    for dist in near:
+        for angle, sign in ((-45, 1), (45, 1), (45, -1), (-45, -1)):
+            fx = dist if sign > 0 else -dist - w
+            boxes = LabelPlacer.rotated_boxes(cx, cy, angle, fx, -h / 2, w, h)
+            if score(boxes) == (0, 0):
+                occupied.extend(boxes)
+                return cx + fx, cy + h / 2 - h * 0.22, False, (angle, cx, cy, boxes)
+
+    # 3. the best upright spot further out
+    dirs = (  # unit x/y, direction penalty
+        (1, 0, 0), (-1, 0, 3), (0.75, -0.75, 4), (0.75, 0.75, 4),
+        (-0.75, -0.75, 6), (-0.75, 0.75, 6), (0, -1, 7), (0, 1, 7))
     best = None
     for dist in (junction_r + 4 * k, junction_r + 12 * k, junction_r + 24 * k, junction_r + 40 * k,
                  junction_r + 60 * k, junction_r + 85 * k):
-        for _name, ux, uy, dir_pen in dirs:
-            ax, ay = cx + ux * dist, cy + uy * dist
-            x0 = ax if ux > 0 else ax - w if ux < 0 else ax - w / 2
-            y0 = ay - h / 2 if uy == 0 else ay - h if uy < 0 else ay
-            box = (x0, y0, x0 + w, y0 + h)
-            cost = 1000 * sum(1 for o in occupied if boxes_overlap(box, o)) + dir_pen + dist / k * 0.25
-            if placer is not None:
-                if placer._hits_box(box, None):
-                    cost += 500
-                seen = set()
-                for cell in placer._cells(box):
-                    for seg in placer._lines[cell]:
-                        if id(seg) not in seen and _seg_hits_box(seg, box):
-                            seen.add(id(seg))
-                cost += 25 * len(seen)
+        for ux, uy, dir_pen in dirs:
+            box = upright(ux, uy, dist)
+            hits, lines = score([box])
+            cost = 1000 * hits + 25 * lines + dir_pen + dist / k * 0.25
             if best is None or cost < best[0]:
                 best = (cost, dist, box)
         if best[0] < 12 + dist / k * 0.25:
             break            # a clean spot this close: no need to look further out
     _cost, dist, box = best
     occupied.append(box)
-    # start x and baseline of the text drawn in this box
-    return box[0], box[3] - h * 0.22, dist > close_dist
+    return box[0], box[3] - h * 0.22, dist > close_dist, None
 
 
 def real_world_side(junctions, fid, tid, lat, lon):
@@ -3391,9 +3425,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         placer.add_box((sx - r, sy - r, sx + r, sy + r))
         # the label as drawn (font-size 9, baseline at ly), with the same
         # conservative width estimate the point labels use
-        lx, ly, _leader = junction_labels[jid]
+        lx, ly, _leader, rot = junction_labels[jid]
         f = JUNCTION_LABEL_FONT
-        placer.add_box((lx, ly - f * 0.95, lx + text_width(j['name'], f), ly + f * 0.25), text=True)
+        if rot:
+            for b in rot[3]:
+                placer.add_box(b, text=True)
+        else:
+            placer.add_box((lx, ly - f * 0.95, lx + text_width(j['name'], f), ly + f * 0.25), text=True)
 
     via_by_edge = defaultdict(list)
     for p in points:
@@ -3756,13 +3794,14 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         x, y = pos[jid]
         sx, sy = X(x), Y(y)
         parts.append(junction_circle_svg(sx, sy, j['jtype'], j['tier']))
-        lx, ly, needs_leader = junction_labels[jid]
+        lx, ly, needs_leader, rot = junction_labels[jid]
         if needs_leader:
             ex, ey = nearest_on_box(sx, sy, (lx, ly - JUNCTION_LABEL_FONT * 0.95,
                                              lx + text_width(j['name'], JUNCTION_LABEL_FONT), ly + JUNCTION_LABEL_FONT * 0.25))
             parts.append(f'<line x1="{sx:.1f}" y1="{sy:.1f}" x2="{ex:.1f}" y2="{ey:.1f}" '
                          f'stroke="#999" stroke-width="0.6" stroke-dasharray="2,2"/>')
-        parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}" font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
+        tf = f' transform="rotate({rot[0]} {rot[1]:.1f} {rot[2]:.1f})"' if rot else ''
+        parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}"{tf} font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'BorderCrossing':
@@ -3773,13 +3812,14 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         if was_ambiguous:
             ambiguous_crossings.append(jid)
         parts.append(junction_circle_svg(sx, sy, 'BorderCrossing', j['tier'], (col_a, col_b)))
-        lx, ly, needs_leader = junction_labels[jid]
+        lx, ly, needs_leader, rot = junction_labels[jid]
         if needs_leader:
             ex, ey = nearest_on_box(sx, sy, (lx, ly - JUNCTION_LABEL_FONT * 0.95,
                                              lx + text_width(j['name'], JUNCTION_LABEL_FONT), ly + JUNCTION_LABEL_FONT * 0.25))
             parts.append(f'<line x1="{sx:.1f}" y1="{sy:.1f}" x2="{ex:.1f}" y2="{ey:.1f}" '
                          f'stroke="#999" stroke-width="0.6" stroke-dasharray="2,2"/>')
-        parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}" font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
+        tf = f' transform="rotate({rot[0]} {rot[1]:.1f} {rot[2]:.1f})"' if rot else ''
+        parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}"{tf} font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'Tripoint':
