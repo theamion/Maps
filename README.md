@@ -237,7 +237,28 @@ on the other. A border that can only reach a crossing diagonally (a road
 arriving horizontally, another leaving vertically and a river in the corner)
 may end in one short diagonal leg (`BORDER_DIAGONAL_STUB`).
 
+A river stretch ends at the end of its bridge's bar on its own side of the
+road, not in the middle of the road: the river runs up to the bridge, under it
+(the bar) and on from the bar's other end.
+
 The build prints every river stretch that still breaks one of these rules.
+
+### Mountain passes and ridges (Kaart)
+
+A mountain pass is a point with Category `pas` and its elevation in Notes
+(`hoogte: 1216m`), drawn as `)(` across the road with its name and elevation.
+
+Mountain ridges separate valleys, and a road can only get across one at a known
+pass or tunnel. A ridge is a chain like a river: the **Ridge Nodes** tab
+(`ID`, `Name`, `Latitude`, `Longitude`) holds where a ridge begins, ends or
+bends, and **Ridge Segments** (`From ID`, `To ID`, `Ridge`) chains them through
+the passes (`pas` points), tunnels (`tunnel` points) or border crossings roads
+cross it at. A ridge has a beginning and an end, so roads may go around it.
+It is routed with the river rules: it crosses no road except at its own passes
+and tunnels, lies on both sides of the road there, never crosses a river, and
+keeps clear of junctions. It is drawn as a brown line with small teeth
+(`RIDGE_COLOUR`, `RIDGE_TOOTH_STEP`), with the range's name along it, and the
+build prints any ridge stretch that still breaks a rule.
 
 Which roads a river really crosses can be checked against OpenStreetMap: lay
 the river's OSM line over the OSRM route of every segment nearby and see

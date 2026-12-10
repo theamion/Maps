@@ -86,6 +86,7 @@ LOCAL_RIVER_NAMES = {
     ('Mosel', 'FR'): 'Moselle',
     ('Saar', 'FR'): 'Sarre',
     ('Maas', 'FR'): 'Meuse',
+    ('Maas', 'BE'): 'Meuse',     # Wallonia: Namur, Liège
 }
 MAP_ROAD_LABEL_CLEARANCE = 320.0  # map: min SVG-unit gap between two labels of the SAME road
 MAP_MAX_ZOOM = 16         # map: max zoom - POINT_FONT * 16 = 72px text
@@ -104,7 +105,7 @@ BASELINE = 0.93           # baseline offset from the top of a line box
 
 GRAPH_BRIDGE_CATEGORIES = ("brug (rivier)", "brug (dal)", "Brug", "tunnel", "ecoduct")
 # placement order: the first placed get the closest spots
-LABEL_PRIORITY = {'poi': -1, 'tankstation': 0, 'autohof': 0, 'tunnel': 1, 'brug (rivier)': 2,
+LABEL_PRIORITY = {'poi': -1, 'pas': 0, 'tankstation': 0, 'autohof': 0, 'tunnel': 1, 'brug (rivier)': 2,
                   'ecoduct': 3, 'brug': 4, 'brug (dal)': 5}
 
 
@@ -1327,6 +1328,9 @@ def load_points_v2(wb, junctions):
             'edge_id': eid, 'pos_on_edge': pos_on_edge,
             'order_on_segment': order_on_seg or 0,
             'notes': notes, 'length_m': length_m,
+            'ele_m': (int(re.search(r'hoogte:\s*(\d+)\s*m', str(notes)).group(1))
+                      if (row[idx.get('Category')] or '').lower() == 'pas'
+                      and re.search(r'hoogte:\s*(\d+)\s*m', str(notes or '')) else None),
             'lat': row[idx.get('Latitude')], 'lon': row[idx.get('Longitude')],
             'from_start_km': (row[idx['OSM DistanceFromStart (km)']]
                               if 'OSM DistanceFromStart (km)' in idx else None),
@@ -1537,8 +1541,12 @@ def point_at_fraction_on_polyline(poly, frac):
 
 MARKER_COLOUR = {'tankstation': '#A83232', 'autohof': '#1B5FA8', 'autohof hotel': '#1A1A1A',
                   'brug (dal)': '#B0B0B0', 'brug (rivier)': '#185FA5',
-                  'tunnel': '#5F5E5A', 'ecoduct': '#3B6D11', 'poi': '#3B6D11'}
-BAR_CATEGORIES = {'brug (dal)', 'brug (rivier)', 'tunnel', 'ecoduct'}
+                  'tunnel': '#5F5E5A', 'ecoduct': '#3B6D11', 'poi': '#3B6D11', 'pas': '#7A5A36'}
+# markers across the road: bridges, tunnels, ecoducts - and mountain passes,
+# drawn as )( instead of a bar (pass_svg)
+BAR_CATEGORIES = {'brug (dal)', 'brug (rivier)', 'tunnel', 'ecoduct', 'pas'}
+RIDGE_COLOUR = '#8C6A43'
+RIDGE_LABEL_COLOUR = '#6E5233'
 
 
 def estimate_text_width(text, font_size):
@@ -1659,6 +1667,21 @@ def autohof_marker_svg(cx, cy, angle_deg, colour, side=1, offset=4.8, radius=4.5
              oy + math.sin(math.radians(60 * i - 30)) * radius) for i in range(6)]
     s = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
     return f'<polygon points="{s}" fill="{colour}" stroke="white" stroke-width="0.5"/>'
+
+
+def pass_svg(cx, cy, angle_deg, colour):
+    """A mountain pass: the classic )( across the road - two short arcs on
+    either side of it, bulging towards the road."""
+    a = math.radians(angle_deg)
+    tx, ty = math.cos(a), math.sin(a)
+    nx_, ny_ = -ty, tx
+    pt = lambda u, v: (cx + tx * u + nx_ * v, cy + ty * u + ny_ * v)
+    arcs = []
+    for side in (-1, 1):
+        (x1, y1), (qx, qy), (x2, y2) = pt(-5, 6 * side), pt(0, 2.2 * side), pt(5, 6 * side)
+        arcs.append(f'M {x1:.1f} {y1:.1f} Q {qx:.1f} {qy:.1f} {x2:.1f} {y2:.1f}')
+    return (f'<path d="{" ".join(arcs)}" stroke="{colour}" stroke-width="1.8" fill="none" '
+            f'stroke-linecap="round"/>')
 
 
 def bar_svg(cx, cy, angle_deg, colour, length_m=None, bar_len=13):
@@ -1917,6 +1940,8 @@ BORDER_DIAGONAL_STUB = 0.45  # a border that can't reach a crossing orthogonally
 RIVER_CLEARANCE = 0.12    # a river's bow keeps at least this far from roads, except near its own bridges
 RIVER_END_FREE = 0.25     # ...within this distance of its bridges (where it crosses its road)
 RIVER_NEAR_COST = 12.0    # A*: extra cost of a cell within RIVER_CLEARANCE of a road (rivers keep off roads)
+RIDGE_TOOTH_STEP = 7.0    # map: SVG units between the teeth along a mountain ridge
+BRIDGE_BAR_HALF = 6.5     # map: half the length of a bridge bar across its road (bar_svg), SVG units
 BORDER_END_FREE = 0.25    # ...except this close to their own endpoints (a crossing sits on a road)
 
 
@@ -2776,6 +2801,10 @@ def build_legend_html():
         (bar_svg(0, 0, 90, MARKER_COLOUR['tunnel'], length_m=500, bar_len=15), 'Tunnel'),
         (star_svg(0, 0, 7, 'poi-star'), 'Bezienswaardigheid'),
         (bar_svg(0, 0, 90, MARKER_COLOUR['brug (rivier)'], length_m=500, bar_len=15), 'Rivierbrug'),
+        (pass_svg(0, 0, 0, MARKER_COLOUR['pas']), 'Bergpas (hoogte in m)'),
+        (f'<path d="M -10 2 L 10 2" stroke="{RIDGE_COLOUR}" stroke-width="1.8"/>'
+         f'<path d="M -6.6 2 L -5 -1.2 L -3.4 2 M 0.4 2 L 2 -1.2 L 3.6 2" stroke="{RIDGE_COLOUR}" '
+         f'stroke-width="1.1" fill="none"/>', 'Bergkam (alleen over pas of tunnel)'),
         (f'<path d="M -9 6 Q 0 -6 9 6" stroke="#7FB8E0" stroke-width="3" fill="none" stroke-linecap="round"/>', 'Rivier'),
         (junction_circle_svg(0, 0, 'BorderCrossing', 'Medium', ('#999999', '#CCCCCC')), 'Grensovergang'),
         (f'<line x1="-9" y1="0" x2="9" y2="0" stroke="{PALETTE[4]}" stroke-width="4" stroke-linecap="round"/>',
@@ -2800,7 +2829,7 @@ def build_legend_html():
 
 def render_map(junctions, segments, pos, roads, points, border_data, border_node_pos,
                 river_data=None, ambiguous_crossings=None, tube_style_hierarchies=None, pois=None,
-                regions=None, tube_angles=None, cities=None, terrain=None, corridor=None):
+                regions=None, tube_angles=None, cities=None, terrain=None, corridor=None, ridge_data=None):
     """Assembles the SVG following the render order in spec section 16:
     background, borders, rivers, local -> connector -> secondary -> primary
     roads, road points, normal junctions/exits, border crossings,
@@ -3029,6 +3058,25 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         for msgs in bad.values():
             for m in msgs:
                 print(m, file=sys.stderr)
+        # each stretch ends at the end of its bridge's bar on its own side of
+        # the road, not in the middle of the road: the river runs up to the
+        # bridge, under it (the bar) and on from its other end
+        half_bar = BRIDGE_BAR_HALF / CANVAS_SCALE
+        def to_bar_end(path, node, at_start):
+            t = bridge_tangent.get(node)
+            if not t or t[0] == 'corner':
+                return path
+            p0 = path[0] if at_start else path[-1]
+            side = path_side(path, at_start, (p0, t))
+            if not side:
+                return path
+            end = (p0[0] - t[1] * side * half_bar, p0[1] + t[0] * side * half_bar)
+            inner = path[1:] if at_start else path[:-1]
+            # drop the points that now lie between the road and the bar's end
+            inner = [q for q in inner if math.hypot(q[0] - p0[0], q[1] - p0[1]) > half_bar * 1.2] or inner
+            return [end] + inner if at_start else inner + [end]
+        routed = [(seg, to_bar_end(to_bar_end(sampled, seg['from'], True), seg['to'], False))
+                  for seg, sampled in routed]
         for seg, sampled in routed:
             river_sampled_polys.append(sampled)
             river_poly_by_ends[(seg['from'], seg['to'])] = sampled
@@ -3038,6 +3086,82 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             river_svg_paths.append(
                 f'<path d="{d}" stroke="#7FB8E0" stroke-width="3.5" '
                 f'fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>')
+
+    # mountain ridges: like a river, a ridge may only be crossed by a road at
+    # one of its own passes or tunnels (its nodes), and there it has to lie
+    # on both sides of the road; it keeps clear of junctions and rivers
+    ridge_svg_paths, ridge_named_polys = [], []
+    if ridge_data:
+        rpos = dict(ridge_data['pos'])
+        r_tangent = {}
+        for p in points:
+            poly = polylines.get(p['edge_id'])
+            if p['id'] in rpos and poly:
+                pt_, ang = point_at_fraction_on_polyline(poly, shown_frac.get(p['id'], p['pos_on_edge']))
+                rpos[p['id']] = pt_
+                r_tangent[p['id']] = (math.cos(math.radians(ang)), math.sin(math.radians(ang)))
+        r_nodes = {n for sg in ridge_data['segments'] for n in (sg['from'], sg['to'])}
+        r_marks = [line for (x, y) in (pos[jid] for jid in junctions
+                                       if jid in pos and jid not in r_nodes
+                                       and junctions[jid].get('jtype') != 'Tripoint')
+                   for line in ([(x - 0.09, y), (x + 0.09, y)], [(x, y - 0.09), (x, y + 0.09)])]
+        r_obstacles = road_polylines_list + r_marks + river_sampled_polys
+        r_grid, r_near = ObstacleGrid(), ObstacleGrid()
+        for poly in r_obstacles:
+            r_grid.add(poly)
+        for poly in road_polylines_list:
+            r_near.add(poly, margin=RIVER_CLEARANCE)
+        r_sides, r_polys = {}, []
+        for seg in ridge_data['segments']:
+            a, b = rpos.get(seg['from']), rpos.get(seg['to'])
+            if not a or not b:
+                continue
+            req = lambda node, p: ((p, r_tangent[node], -r_sides[node])
+                                   if node in r_tangent and node in r_sides else None)
+            sampled = route_river(a, b, r_obstacles + r_polys, r_grid,
+                                  a_bridge=req(seg['from'], a), b_bridge=req(seg['to'], b), near_grid=r_near)
+            if route_crossings(sampled, road_polylines_list + r_marks, [a, b]):
+                print(f"ridge {seg['from']} -> {seg['to']}: crosses a road outside its passes/tunnels",
+                      file=sys.stderr)
+            if route_crossings(sampled, river_sampled_polys, [a, b]):
+                print(f"ridge {seg['from']} -> {seg['to']}: crosses a river (a river can't cross a ridge)",
+                      file=sys.stderr)
+            for node, p, at_start in ((seg['from'], a, True), (seg['to'], b, False)):
+                if node in r_tangent:
+                    side = path_side(sampled, at_start, (p, r_tangent[node]))
+                    if node not in r_sides and side:
+                        r_sides[node] = side
+                    elif side == r_sides.get(node) or not side:
+                        print(f"ridge {seg['from']} -> {seg['to']}: does not cross its road at {node}",
+                              file=sys.stderr)
+            r_polys.append(sampled)
+            r_grid.add(sampled)
+            if seg.get('name'):
+                ridge_named_polys.append((seg['name'], sampled))
+            sp = [(X(x), Y(y)) for x, y in sampled]
+            d = "M " + " L ".join(f"{x:.1f} {y:.1f}" for x, y in sp)
+            # small teeth along one side, every RIDGE_TOOTH_STEP
+            teeth, acc = [], 0.0
+            for (x1, y1), (x2, y2) in zip(sp, sp[1:]):
+                L = math.hypot(x2 - x1, y2 - y1)
+                if L == 0:
+                    continue
+                ux, uy = (x2 - x1) / L, (y2 - y1) / L
+                t = RIDGE_TOOTH_STEP - acc
+                while t < L:
+                    bx, by = x1 + ux * t, y1 + uy * t
+                    teeth.append(f'M {bx - ux * 1.6:.1f} {by - uy * 1.6:.1f} L {bx - uy * 3.2:.1f} {by + ux * 3.2:.1f} '
+                                 f'L {bx + ux * 1.6:.1f} {by + uy * 1.6:.1f}')
+                    t += RIDGE_TOOTH_STEP
+                acc = (acc + L) % RIDGE_TOOTH_STEP
+            ridge_svg_paths.append(
+                f'<g class="ridge"><path d="{d}" stroke="{RIDGE_COLOUR}" stroke-width="1.8" fill="none" '
+                f'stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>'
+                f'<path d="{" ".join(teeth)}" stroke="{RIDGE_COLOUR}" stroke-width="1.1" fill="none" '
+                f'stroke-linejoin="round" opacity="0.8"/></g>')
+        river_sampled_polys_and_ridges = river_sampled_polys + r_polys
+    else:
+        river_sampled_polys_and_ridges = river_sampled_polys
 
     avoid_polys = road_polylines_list + river_sampled_polys
     # borders keep their distance from everything, so they get their own grid
@@ -3148,6 +3272,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     parts.extend(border_svg_paths)
     # 3. rivers
     parts.extend(river_svg_paths)
+    parts.extend(ridge_svg_paths)
     parts.extend(river_border_svg_paths)
 
     # --- label pre-pass ---------------------------------------------------
@@ -3158,7 +3283,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     placer = LabelPlacer()
     for poly in polylines.values():
         placer.add_polyline([(X(x), Y(y)) for x, y in poly])
-    for poly in river_sampled_polys:
+    for poly in river_sampled_polys_and_ridges:
         placer.add_polyline([(X(x), Y(y)) for x, y in poly])
 
     # road-number labels ("A3", ...): fixed positions (assign_road_labels
@@ -3337,6 +3462,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         if cat == 'poi':
             group_class = 'poi'
             lines = [(display_name, MAP_POI_FONT, POI_TEXT, 'poi-name')]
+        elif cat == 'pas':
+            group_class = 'zoom-point-label'
+            lines = [(display_name, POINT_FONT, RIDGE_LABEL_COLOUR, '')]
+            if p.get('ele_m'):
+                lines.append((f"{p['ele_m']} m", POINT_SUB_FONT, RIDGE_LABEL_COLOUR, ''))
         elif cat in BAR_CATEGORIES:
             group_class = 'zoom-point-label bridge-label'
             if p.get('length_m'):
@@ -3367,7 +3497,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     river_label_svg = []
     placed_names = defaultdict(list)
     f = MAP_RIVER_FONT
-    for name, poly in sorted(river_named_polys, key=lambda np: -polyline_length(np[1])):
+    # rivers in blue; mountain ridges the same way, in brown
+    named = [(n, p_, '#2F6FA8', 'river-label') for n, p_ in river_named_polys] + \
+            [(n, p_, RIDGE_LABEL_COLOUR, 'ridge-label') for n, p_ in ridge_named_polys]
+    for name, poly, label_colour, label_class in sorted(named, key=lambda np: -polyline_length(np[1])):
         sp = [(X(x), Y(y)) for x, y in poly]
         length = polyline_length(sp)
         w, h = text_width(name, f) * 1.15, f * 1.2
@@ -3392,9 +3525,9 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                     placer.add_box(b, text=True)
                 placed_names[name].append((x, y))
                 river_label_svg.append(
-                    f'<text class="river-label" transform="translate({cx:.1f} {cy:.1f}) rotate({angle:.1f})" '
+                    f'<text class="{label_class}" transform="translate({cx:.1f} {cy:.1f}) rotate({angle:.1f})" '
                     f'y="{f * 0.35:.1f}" text-anchor="middle" font-size="{f:g}" font-style="italic" '
-                    f'letter-spacing="{f * 0.08:.2f}" fill="#2F6FA8" stroke="#FAFAF7" stroke-width="{f * 0.3:.2f}" '
+                    f'letter-spacing="{f * 0.08:.2f}" fill="{label_colour}" stroke="#FAFAF7" stroke-width="{f * 0.3:.2f}" '
                     f'stroke-linejoin="round" paint-order="stroke">{html_lib.escape(name)}</text>')
                 break
 
@@ -3475,7 +3608,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 cat = (p['category'] or '').lower()
                 tier = marker_tier.get(p['id'])
                 tier_class = f'marker-tier-{tier}' if tier is not None else None
-                if cat in BAR_CATEGORIES:
+                if cat == 'pas':
+                    marker = pass_svg(sx, sy, ang, MARKER_COLOUR['pas'])
+                    parts.append(f'<g class="{tier_class}">{marker}</g>' if tier_class else marker)
+                elif cat in BAR_CATEGORIES:
                     marker = bar_svg(sx, sy, ang, MARKER_COLOUR.get(cat, '#999'), length_m=p.get('length_m'))
                     parts.append(f'<g class="{tier_class}">{marker}</g>' if tier_class else marker)
                 elif cat == 'autohof':
@@ -3723,6 +3859,44 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
             raise SystemExit("River Segments references point(s) that aren't river bridges "
                               "or River Junctions:\n" + "\n".join(bad_rows))
 
+    # mountain ridges: chains like the rivers, through Ridge Nodes (where a
+    # ridge begins, ends or bends) and the passes and tunnels roads cross
+    # it at (a pass point, a tunnel point, or a border crossing junction)
+    ridge_pos, ridge_segs = {}, []
+    if 'Ridge Nodes' in wb.sheetnames and 'Ridge Segments' in wb.sheetnames:
+        wrn = wb['Ridge Nodes']
+        rn_idx = {h: i for i, h in enumerate(c.value for c in wrn[1])}
+        for row in wrn.iter_rows(min_row=2, values_only=True):
+            rid, lat, lon = row[rn_idx['ID']], row[rn_idx['Latitude']], row[rn_idx['Longitude']]
+            if rid and lat is not None:
+                ridge_pos[rid] = ((lon - centre_lon) * cos_lat * UNIT_PER_DEGREE, (centre_lat - lat) * UNIT_PER_DEGREE)
+        polylines_r = build_road_polylines(junctions, segments, pos, roads)
+        pts_by_id = {p['id']: p for p in points}
+        wrs2 = wb['Ridge Segments']
+        rs_idx = {h: i for i, h in enumerate(c.value for c in wrs2[1])}
+        bad_rows = []
+        for row in wrs2.iter_rows(min_row=2, values_only=True):
+            fid, tid, ridge = row[rs_idx['From ID']], row[rs_idx['To ID']], row[rs_idx.get('Ridge')]
+            if not fid or not tid:
+                continue
+            for node_id in (fid, tid):
+                if node_id in ridge_pos:
+                    continue
+                if junctions.get(node_id, {}).get('jtype') == 'BorderCrossing' and node_id in pos:
+                    ridge_pos[node_id] = pos[node_id]
+                    continue
+                pt = pts_by_id.get(node_id)
+                if pt is None or (pt['category'] or '').lower() not in ('pas', 'tunnel'):
+                    bad_rows.append(f"  {fid} -> {tid} ({ridge}): {node_id} is not a ridge node, "
+                                    f"pass, tunnel or border crossing")
+                    continue
+                poly = polylines_r.get(pt['edge_id'])
+                if poly:
+                    ridge_pos[node_id] = point_at_fraction_on_polyline(poly, pt['pos_on_edge'])[0]
+            ridge_segs.append({'from': fid, 'to': tid, 'name': ridge})
+        if bad_rows:
+            raise SystemExit("Ridge Segments references unknown nodes:\n" + "\n".join(bad_rows))
+
     border_node_pos, border_data = build_border_polylines(wb, pos, junctions, river_pos)
     # fill any still-unresolved dedicated border-only nodes (tripoints) from their own lat/lon
     if border_data:
@@ -3737,6 +3911,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
     svg, road_colours, width, height, segments_geo, label_stats = render_map(
         junctions, segments, pos, roads, points, border_data or {}, border_node_pos,
         river_data={'segments': river_segs, 'pos': river_pos} if river_segs else None,
+        ridge_data={'segments': ridge_segs, 'pos': ridge_pos} if ridge_segs else None,
         ambiguous_crossings=ambiguous, tube_style_hierarchies=tube_style_hierarchies, pois=pois,
         regions=regions, tube_angles=tube_angles, cities=cities, terrain=terrain, corridor=corridor,
     )
