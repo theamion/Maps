@@ -71,7 +71,7 @@ MARKER_TIER_ZOOM = [0.35, 0.7, 1.3, 2.2]
 MAP_POI_FONT = 5.5        # map: point-of-interest name size
 MAP_POI_R = 6.0           # map: point-of-interest star radius
 MAP_ROAD_FONT = 10        # map: road-number label size (e.g. "A3")
-MAP_DIST_POINT_FONT = 6   # map: size of the fuel-stop stretch distance tags
+MAP_DIST_POINT_FONT = 5   # map: size of the fuel-stop stretch distance tags
 MAP_DIST_SEGMENT_FONT = 7  # map: junction -> junction distance label size
 MAP_RIVER_FONT = 7.5      # map: river name size
 RIVER_LABEL_REPEAT = 700.0  # map: min SVG-unit gap between two labels with the same river name
@@ -3461,9 +3461,9 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     road_label_boxes = []     # road numbers: a distance tag must never cover one
     for eid, (canon, sx, sy, ang) in road_labels.items():
         angle = ang + 180 if ang > 90 or ang < -90 else ang
-        rw, rh = 6 + len(canon) * MAP_ROAD_FONT * 0.62, MAP_ROAD_FONT * 1.25
-        placer.add_rotated_box(sx, sy, angle, -rw / 2, -rh * 0.7, rw, rh)
-        rot_boxes = LabelPlacer.rotated_boxes(sx, sy, angle, -rw / 2, -rh * 0.7, rw, rh)
+        rw, rh = MAP_ROAD_FONT * 1.1 + len(canon) * MAP_ROAD_FONT * 0.62, MAP_ROAD_FONT * 1.25
+        placer.add_rotated_box(sx, sy, angle, -rw / 2, -rh / 2, rw, rh)
+        rot_boxes = LabelPlacer.rotated_boxes(sx, sy, angle, -rw / 2, -rh / 2, rw, rh)
         road_label_boxes.extend(rot_boxes)
         # the rotated label as it really lies, not its upright width: a slanted
         # "B179" would otherwise claim a whole block beside a junction
@@ -3472,11 +3472,14 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         text_colour = complementary_colour(colour)
         road_label_svg.append(
             f'<g transform="translate({sx:.1f} {sy:.1f}) rotate({angle:.1f})">'
-            f'<rect x="{-rw/2:.1f}" y="{-rh*0.7:.1f}" width="{rw:.0f}" height="{rh:.1f}" rx="3" '
-            f'fill="{colour}" fill-opacity="0.22"/>'
-            f'<text x="0" y="{rh * 0.3 - 1:.1f}" text-anchor="middle" font-size="{MAP_ROAD_FONT}" '
-            f'font-weight="700" fill="{text_colour}" stroke="#FAFAF7" stroke-width="{MAP_ROAD_FONT * 0.22:.2f}" '
-            f'stroke-linejoin="round" paint-order="stroke">{html_lib.escape(canon)}</text>'
+            # a rounded frame like the distance tags: outlined in the road's
+            # colour over a pale tint of it, opaque so the road line stops at it
+            f'<rect x="{-rw/2:.1f}" y="{-rh/2:.1f}" width="{rw:.0f}" height="{rh:.1f}" rx="{rh/2:.1f}" '
+            f'fill="#FAFAF7"/>'
+            f'<rect x="{-rw/2:.1f}" y="{-rh/2:.1f}" width="{rw:.0f}" height="{rh:.1f}" rx="{rh/2:.1f}" '
+            f'fill="{colour}" fill-opacity="0.22" stroke="{colour}" stroke-width="{MAP_ROAD_FONT * 0.12:.2f}"/>'
+            f'<text x="0" y="{MAP_ROAD_FONT * 0.36:.1f}" text-anchor="middle" font-size="{MAP_ROAD_FONT}" '
+            f'font-weight="700" fill="{text_colour}">{html_lib.escape(canon)}</text>'
             f'</g>'
         )
 
