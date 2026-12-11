@@ -624,6 +624,19 @@ along its road, not as an upright block.
 In both tabs these labels never overlap each other, junction names or markers,
 and the maximum zoom is high enough for the text to be fully readable.
 
+On the Kaart a label follows the same order as a junction name
+(`LabelPlacer.place_near`, then `place`):
+
+1. upright, right beside its marker across the road (a one-sided fuel station
+   on its own side first);
+2. slanted at 45 degrees, starting or ending at the marker (right up, right
+   down, left up, left down). A fuel station's or Autohof's name is slanted on
+   its own, and its brand logos stay upright just past the end of the name;
+3. failing both, the wider search below, further out with a leader line.
+
+Steps 1 and 2 only take a spot that touches nothing: no label, marker, leader
+or line.
+
 - Each view is one SVG that scales as a whole, so labels that don't overlap at
   one zoom level don't overlap at any.
 - **Kaart:** each label is tried at increasing distances and angles around its

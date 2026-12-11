@@ -260,6 +260,48 @@ class LabelPlacer:
         cx, cy = ax + vx * reach, ay + vy * reach
         return self._accept((cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), ax, ay, clear, h, False)
 
+    def place_near(self, ax, ay, w, h, normal_deg, pref_side=1, clear=4.0, ignore=None, tail=None):
+        """The two close options before place()'s wider search: the label
+        upright right beside its marker (across the road, the preferred side
+        first), else slanted at 45 degrees starting or ending at the marker
+        (right up, right down, left up, left down). Only a spot that is
+        completely free - no label, marker, leader or line - counts.
+        `tail` = (w, h, tw, th): slanted, only the w*h name is turned, and a
+        tw*th block (brand logos) stays upright at the name's far end.
+        Returns (box, rot) with rot = (angle, boxes, tail_box) for a slanted
+        label, or None."""
+        a = math.radians(normal_deg)
+        for d in self.DISTANCES[:3]:
+            for side in (pref_side, -pref_side):
+                vx, vy = math.cos(a) * side, math.sin(a) * side
+                reach = clear + d + abs(vx) * w / 2 + abs(vy) * h / 2
+                cx, cy = ax + vx * reach, ay + vy * reach
+                box = (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+                if self.fits(box, ignore):
+                    self._accept(box, ax, ay, clear, h, False, leader=False)
+                    return box, None
+        if tail:
+            w, h, tw, th = tail
+        for d in self.DISTANCES[:3]:
+            for angle, sign in ((-45, 1), (45, 1), (45, -1), (-45, -1)):
+                fx = clear + d if sign > 0 else -clear - d - w
+                boxes = self.rotated_boxes(ax, ay, angle, fx, -h / 2, w, h)
+                tail_box = None
+                if tail:
+                    # the name's far end, then the logos upright beyond it
+                    far = fx + w if sign > 0 else fx
+                    ra = math.radians(angle)
+                    ex, ey = ax + far * math.cos(ra), ay + far * math.sin(ra)
+                    tx0 = ex + 1 if sign > 0 else ex - 1 - tw
+                    tail_box = (tx0, ey - th / 2, tx0 + tw, ey + th / 2)
+                if all(self.fits(b, ignore) for b in boxes + ([tail_box] if tail_box else [])):
+                    for b in boxes + ([tail_box] if tail_box else []):
+                        self.add_box(b, text=True)
+                    self.stats['placed'] += 1
+                    # the name's own (unrotated) box, in the frame rotated around the marker
+                    return (ax + fx, ay - h / 2, ax + fx + w, ay + h / 2), (angle, boxes, tail_box)
+        return None
+
     def _search(self, ax, ay, w, h, normal_deg, pref_side, clear, ignore, strict):
         line_free_until = 3 * h
         for d in self.DISTANCES:
@@ -3576,14 +3618,29 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         h = name_h + badge_h
         # one-sided fuel stations: label on the side the marker points to
         pref = pm['side'] if cat in ('tankstation', 'autohof') else 1
-        box, leader = placer.place(pm['sx'], pm['sy'], w, h, pm['ang'] + 90, pref_side=pref,
-                                   clear=pm['reach'], ignore=pm['box'])
+        # right beside the marker, else slanted at 45 degrees, else further out
+        name_w = max(text_width(t, size) for t, size, _c, _k in lines)
+        near = placer.place_near(pm['sx'], pm['sy'], w, h, pm['ang'] + 90, pref_side=pref,
+                                 clear=pm['reach'], ignore=pm['box'],
+                                 tail=(name_w, name_h, badge_w, badge_h) if badge_entries else None)
+        if near:
+            box, rot = near
+            leader = False
+        else:
+            box, leader = placer.place(pm['sx'], pm['sy'], w, h, pm['ang'] + 90, pref_side=pref,
+                                       clear=pm['reach'], ignore=pm['box'])
+            rot = None
         leader_svg, text_svg = label_block_svg(group_class, lines, box, pm['sx'], pm['sy'], leader,
                                                halo='#FAFAF7', leader_width=0.35)
+        if rot:
+            # only the name is slanted; its logos stay upright at its far end
+            text_svg = f'<g transform="rotate({rot[0]} {pm["sx"]:.1f} {pm["sy"]:.1f})">{text_svg}</g>'
+            if badge_entries:
+                text_svg += map_icons.badge_row_svg(badge_entries, rot[2][0], rot[2][1])
+        elif badge_entries:
+            text_svg += map_icons.badge_row_svg(badge_entries, box[0], box[1] + name_h)
         point_leader_svg.append(leader_svg)
         point_label_svg.append(text_svg)
-        if badge_entries:
-            point_label_svg.append(map_icons.badge_row_svg(badge_entries, box[0], box[1] + name_h))
 
     # river names, in the local language, along the river beside its line:
     # longest stretches first, and a name only again once it is
