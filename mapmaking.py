@@ -2587,9 +2587,13 @@ def load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat):
             continue
         gx = (lon - centre_lon) * cos_lat * UNIT_PER_DEGREE
         gy = (centre_lat - lat) * UNIT_PER_DEGREE
-        sides = [tuple(t.split(':')) for t in str(row[idx['Kant']] or '').split()] if 'Kant' in idx else []
-        cities.append(dict(name=str(name), pos=city_schematic_pos(gx, gy, geo_pos, pos),
-                           sides=[t for t in sides if len(t) == 2]))
+        # 'E0001:L:3.2': the side of that road, and the real distance (km)
+        sides = []
+        for t in (str(row[idx['Kant']] or '').split() if 'Kant' in idx else []):
+            bits = t.split(':')
+            if len(bits) >= 2:
+                sides.append((bits[0], bits[1], float(bits[2]) if len(bits) > 2 else 5.0))
+        cities.append(dict(name=str(name), pos=city_schematic_pos(gx, gy, geo_pos, pos), sides=sides))
     return cities
 
 
@@ -3517,42 +3521,46 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # Bosch, so the city lies west of it); if no spot satisfies every side,
     # the one breaking the fewest.
     screen_polys = {eid: [(X(x), Y(y)) for x, y in poly] for eid, poly in polylines.items()}
+    # river stretches too ('R~<from>~<to>' in Kant), as drawn
+    screen_polys.update({f'R~{a}~{b}': [(X(x), Y(y)) for x, y in poly]
+                         for (a, b), poly in river_poly_by_ends.items() if len(poly) >= 2})
 
     def side_of(x, y, eid):
-        """'L' or 'R' of (x, y), looking along the segment's line (From -> To)."""
-        best = None
+        """'L' or 'R' of (x, y), looking along the line (From -> To) as a
+        whole, the way osm_city_sides.py measures it: the side of the
+        straight line between its ends, flipped when (x, y) lies in the loop
+        between that line and the drawn line."""
         poly = screen_polys[eid]
-        for (ax, ay), (bx, by) in zip(poly, poly[1:]):
-            dx, dy = bx - ax, by - ay
-            L2 = dx * dx + dy * dy
-            t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / L2))
-            qx, qy = ax + t * dx, ay + t * dy
-            d = math.hypot(x - qx, y - qy)
-            if best is None or d < best[0]:
-                best = (d, dx, dy, qx, qy)
-        _d, dx, dy, qx, qy = best
+        (ax, ay), (bx, by) = poly[0], poly[-1]
+        inside = False
+        for (px, py), (qx, qy) in zip(poly, poly[1:] + poly[:1]):
+            if (py > y) != (qy > y) and x < px + (y - py) * (qx - px) / (qy - py):
+                inside = not inside
         # screen y points down: flip it so L/R match the real map's
-        return 'L' if dy * (x - qx) - dx * (y - qy) > 0 else 'R'
+        left = (by - ay) * (x - ax) - (bx - ax) * (y - ay) > 0
+        return 'L' if left != inside else 'R'
 
     ref_city_svg = []
     for c in cities or []:
         cx, cy = X(c['pos'][0]), Y(c['pos'][1])
         r_dot, gap = REF_CITY_DOT_R, 2.5
-        sides = [(eid, sd) for eid, sd in c.get('sides', []) if eid in screen_polys]
+        sides = [(eid, sd, km) for eid, sd, km in c.get('sides', []) if eid in screen_polys]
 
         def dot_free(x, y):
             box = (x - r_dot - gap, y - r_dot - gap, x + r_dot + gap, y + r_dot + gap)
             return not placer._hits_line(box) and not placer._hits_box(box, None)
 
         def wrong_sides(x, y):
-            return sum(1 for eid, sd in sides if side_of(x, y, eid) != sd)
+            # the nearest roads count most: the ring around the city
+            # outweighs a motorway 10 km away
+            return sum(1.0 / max(km, 0.5) for eid, sd, km in sides if side_of(x, y, eid) != sd)
         spots = [(cx, cy)] + [(cx + d * math.cos(a * math.pi / 12), cy + d * math.sin(a * math.pi / 12))
                               for d in range(2, 161, 2) for a in range(24)]
         best = None
         for i, (x, y) in enumerate(spots):
             if not dot_free(x, y):
                 continue
-            key = (wrong_sides(x, y), i)
+            key = (round(wrong_sides(x, y), 3), i)
             if best is None or key < best[0]:
                 best = (key, x, y)
                 if key[0] == 0:

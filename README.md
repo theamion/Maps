@@ -511,9 +511,20 @@ stays inside the ring and on the right side of each road, however the layout
 bent them. A city at the edge of the network instead moves along with its 4
 nearest junctions (their average shift, weighted by distance).
 
-The dot is kept just clear of every road and junction (searching outward from
-its position), and its name is placed like a point label: beside the dot,
-else slanted at 45 degrees, else further out.
+**Real sides** (`osm_city_sides.py`, the sheet's `Kant` column): for every
+road (OSRM route) and river stretch near a city, on which side of it the city
+really lies, and how far away (e.g. `E0002:R:2.9 R~P284~RJ006:R:0.7`). A side
+is taken over the whole road: the side of the straight line between its ends,
+flipped when the city lies in the loop between that line and the road (the A2
+bends east around Den Bosch, so the city lies west of it). Rerun the script
+after adding roads or cities near a city.
+
+The dot goes to the spot nearest to its position that is just clear of every
+road and junction and lies on the real side of those roads and rivers; when
+no spot meets them all, the one breaking the fewest, where a nearby road
+counts more than a far one (Utrecht inside its ring, Koblenz south of the
+Mosel and west of the Rhine). Its name is placed like a point label: beside
+the dot, else slanted at 45 degrees, else further out.
 
 ### Landscape layer (Kaart only)
 
