@@ -75,10 +75,10 @@ def check_river_segments(wb, points_by_id, river_junction_ids, errors):
             if pt is None:
                 errors.append(f"[River Segments] {fid} -> {tid} ({river}): "
                               f"{node_id} is not a known Point ID, River Junction ID or border crossing")
-            elif pt["category"] != "brug (rivier)":
+            elif pt["category"] not in ("brug (rivier)", "tunnel"):
                 errors.append(f"[River Segments] {fid} -> {tid} ({river}): "
                               f"{node_id} \"{pt['name']}\" has Category \"{pt['category']}\", "
-                              f"not \"brug (rivier)\"")
+                              f"not \"brug (rivier)\" or \"tunnel\" (a river over a tunnel)")
 
 
 def check_river_junction_degree(wb, warnings):
@@ -99,7 +99,7 @@ def check_river_junction_degree(wb, warnings):
         if not rid:
             continue
         rtype = (row[rjidx["Type"]] or "").lower()
-        expected = 3 if rtype in ("confluence", "split") else 2
+        expected = 3 if rtype in ("confluence", "split") else 1 if rtype == "mouth" else 2
         d = degree.get(rid, 0)
         if d < expected:
             warnings.append(f"[River Junctions] {rid} \"{row[rjidx['Name']]}\" (type {rtype or '?'}) "

@@ -229,6 +229,22 @@ Two more rules hold at every river bridge:
   (except junctions that are river nodes themselves, tripoints, and junctions
   right next to a river's own bridge).
 
+A river can also cross a road over a tunnel (Category `tunnel` in its River
+Segments chain): the Oude Maas over the Drechttunnel (A16), the Noord over the
+Noordtunnel (A15). Like a river bridge, such a tunnel stays exactly where it
+is on its road.
+
+The delta runs to the sea, and its rivers change names on the way. The Waal
+becomes the Merwede, which splits at Werkendam (Merwedekop) into the Nieuwe
+Merwede and the Beneden-Merwede. At Dordrecht the Beneden-Merwede splits into
+the Noord (to Kinderdijk, where the Lek becomes the Nieuwe Maas) and the Oude
+Maas. The Nieuwe Maas and the Oude Maas meet at the Botlek and become the
+Nieuwe Waterweg, which reaches the sea at Hoek van Holland. The Bergsche Maas
+becomes the Amer; in the Biesbosch it meets the Nieuwe Merwede and becomes the
+Hollandsch Diep, which becomes the Haringvliet at Hellegat and reaches the sea
+at the Haringvlietdam. A river's mouth is a River Junction of Type `mouth`
+(one River Segment).
+
 A border crossing can be a bridge itself, the way the Grenztunnel Füssen is a
 tunnel: a `BorderCrossing` junction may be a node in `River Segments` (the Inn
 at Kiefersfelden/Kufstein). There the two roads meeting at the junction form
@@ -476,23 +492,28 @@ its own small fixed-position SVG, not part of the zoomable `#stage`, so it
 stays a constant, legible size and never blocks map panning/zooming
 (`pointer-events:none`) regardless of the map's own zoom level.
 
-### City names (Kaart only)
+### Cities (Kaart)
 
-The `City Labels` sheet holds purely decorative city names (City ID, Name,
-Latitude, Longitude, Tier, Notes). They aren't tied to any segment. Each
-appears as a small dot with the name in italic serif, in a muted brown;
-`Large` cities are bigger and in small caps. Settings: `CITY_FONT`,
-`CITY_COLOUR`.
+The `City Labels` sheet holds the cities shown on the map (City ID, Name,
+Latitude, Longitude, Tier, Notes): Utrecht, Den Bosch, Nijmegen, Amsterdam,
+Rotterdam, Eindhoven, Köln, Frankfurt, Stuttgart, Heilbronn, Karlsruhe, Ulm,
+Würzburg, München, Dortmund, Venlo, Koblenz and Füssen. They aren't tied
+to any segment. Each is a
+black dot with its name in bold black (`REF_CITY_DOT_R`, `REF_CITY_FONT`),
+always shown, also on the printable map.
 
-- A city starts at its real position and then moves along with its 4 nearest
-  junctions (their average shift, weighted by distance). That way it stays on
-  the same side of the roads as in reality, even though the schematic layout
-  moved them.
-- City names are placed after every functional label, so they never push one
-  aside. A name that can't sit within about 2.5 lines of its dot is left out.
-- They belong to the landscape layer and share its toggle (⛰ Landschap,
-  off by default). Like the rest of that layer, they are not in the print
-  version.
+**Placement** (`city_schematic_pos`): around the city's real position, the
+nearest junction in each 45-degree sector (within about 60 km) is taken. If
+those junctions surround the city, the city keeps its place inside that
+polygon (mean value coordinates of the real polygon, applied to the schematic
+one). So a city inside its ring (Eindhoven, Frankfurt, Utrecht, München)
+stays inside the ring and on the right side of each road, however the layout
+bent them. A city at the edge of the network instead moves along with its 4
+nearest junctions (their average shift, weighted by distance).
+
+The dot is kept just clear of every road and junction (searching outward from
+its position), and its name is placed like a point label: beside the dot,
+else slanted at 45 degrees, else further out.
 
 ### Landscape layer (Kaart only)
 
@@ -512,7 +533,7 @@ a double frame, a compass rose, and the landscape from the Junctions sheet's
 - Everything is seeded per area, so the same data always draws the same map.
 - A wobble filter (SVG turbulence and displacement) gives the hand-drawn look.
   It is heavy to render, so on the interactive Kaart the layer is **off by
-  default** (⛰ Landschap in Weergave, which also shows the city names). The
+  default** (⛰ Landschap in Weergave). The
   print version (PDF/SVG) leaves the whole layer out.
 
 ### Tabs and view options

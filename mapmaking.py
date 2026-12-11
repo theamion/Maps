@@ -2524,17 +2524,57 @@ def _bend_clearance(path):
 # shape. The regions themselves live in the workbook's NaturalRegions tab
 # (Region name, Junction name - one row per member junction), not here.
 
-CITY_FONT = {'Large': 16, 'Medium': 13, 'Small': 11}   # decorative city names, by Tier
-CITY_COLOUR = '#7A5C3E'                                   # muted sepia, like a printed touring map
+REF_CITY_DOT_R = 3.2      # city ('City Labels' sheet): black dot radius
+REF_CITY_FONT = 7.5       # and its name
+
+
+def city_schematic_pos(gx, gy, geo_pos, pos, radius=6.0):
+    """Where a city (real position gx, gy) belongs on the schematic map,
+    between the junctions that surround it. Per 45-degree sector around the
+    city the nearest junction within `radius` is taken; if those junctions
+    surround it (no gap of half a turn or more), the city keeps its place
+    inside that polygon - mean value coordinates of the real polygon applied
+    to the schematic one - so a city inside its ring (Eindhoven, Frankfurt,
+    Utrecht) stays inside the ring however the layout bent it. Otherwise
+    (a city at the edge of the network) it moves along with its 4 nearest
+    junctions: their inverse-distance-weighted shift."""
+    best = {}
+    for jid, g in geo_pos.items():
+        if jid not in pos:
+            continue
+        dx, dy = g[0] - gx, g[1] - gy
+        d = math.hypot(dx, dy)
+        if d < 1e-6 or d > radius:
+            continue
+        sector = int(((math.atan2(dy, dx) + math.pi) / (2 * math.pi)) * 8) % 8
+        if sector not in best or d < best[sector][0]:
+            best[sector] = (d, jid, math.atan2(dy, dx))
+    ring = sorted(best.values(), key=lambda t: t[2])
+    gaps = [((ring[(i + 1) % len(ring)][2] - ring[i][2]) % (2 * math.pi)) for i in range(len(ring))] if ring else []
+    if len(ring) >= 3 and max(gaps) < math.pi:
+        n = len(ring)
+        ws = []
+        for i in range(n):
+            a_prev = gaps[i - 1]
+            a_next = gaps[i]
+            ws.append((math.tan(a_prev / 2) + math.tan(a_next / 2)) / ring[i][0])
+        wsum = sum(ws)
+        return (sum(w * pos[t[1]][0] for w, t in zip(ws, ring)) / wsum,
+                sum(w * pos[t[1]][1] for w, t in zip(ws, ring)) / wsum)
+    near = sorted((math.hypot(g[0] - gx, g[1] - gy), jid) for jid, g in geo_pos.items() if jid in pos)[:4]
+    wsum = dx = dy = 0.0
+    for d, jid in near:
+        w = 1.0 / (d * d + 0.01)
+        wsum += w
+        dx += w * (pos[jid][0] - geo_pos[jid][0])
+        dy += w * (pos[jid][1] - geo_pos[jid][1])
+    return (gx + dx / wsum, gy + dy / wsum) if wsum else (gx, gy)
 
 
 def load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat):
-    """Decorative city names from the 'City Labels' sheet (not tied to any
-    segment). A city is projected like a junction, then moved along with
-    the junctions around it: the inverse-distance-weighted shift of its 4
-    nearest junctions from their real to their schematic position - so it
-    stays on the same side of the roads as in reality, even though the
-    schematic layout moved those roads."""
+    """Cities from the 'City Labels' sheet (not tied to any segment): each a
+    black dot with its name, placed between the junctions around it
+    (city_schematic_pos)."""
     if 'City Labels' not in wb.sheetnames:
         return []
     ws = wb['City Labels']
@@ -2547,17 +2587,9 @@ def load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat):
             continue
         gx = (lon - centre_lon) * cos_lat * UNIT_PER_DEGREE
         gy = (centre_lat - lat) * UNIT_PER_DEGREE
-        near = sorted((math.hypot(g[0] - gx, g[1] - gy), jid) for jid, g in geo_pos.items() if jid in pos)[:4]
-        wsum = dx = dy = 0.0
-        for d, jid in near:
-            w = 1.0 / (d * d + 0.01)
-            wsum += w
-            dx += w * (pos[jid][0] - geo_pos[jid][0])
-            dy += w * (pos[jid][1] - geo_pos[jid][1])
-        if wsum:
-            gx, gy = gx + dx / wsum, gy + dy / wsum
-        tier = row[idx['Tier']] if 'Tier' in idx else None
-        cities.append(dict(name=str(name), tier=tier if tier in CITY_FONT else 'Medium', pos=(gx, gy)))
+        sides = [tuple(t.split(':')) for t in str(row[idx['Kant']] or '').split()] if 'Kant' in idx else []
+        cities.append(dict(name=str(name), pos=city_schematic_pos(gx, gy, geo_pos, pos),
+                           sides=[t for t in sides if len(t) == 2]))
     return cities
 
 
@@ -3010,6 +3042,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     pts_on_edge = defaultdict(list)
     for p in points:
         pts_on_edge[p['edge_id']].append(p)
+    # points a river passes (its bridges, and tunnels it flows over)
+    river_chain_nodes = {n for sg in (river_data or {}).get('segments', []) for n in (sg['from'], sg['to'])}
     for seg in segments:
         poly = polylines.get(seg['edge_id'])
         if not poly or not pts_on_edge.get(seg['edge_id']):
@@ -3020,7 +3054,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         # river bridges stay exactly where they are: a river must end on its
         # bridge, and moving that end re-routes the whole river
         movable = {p['id']: p['pos_on_edge'] for p in pts_on_edge[seg['edge_id']]
-                   if (p['category'] or '').lower() != 'brug (rivier)'}
+                   if (p['category'] or '').lower() != 'brug (rivier)' and p['id'] not in river_chain_nodes}
         shown_frac.update(declutter_fractions(movable, length_px, clear(seg['from']), clear(seg['to'])))
 
     river_svg_paths = []
@@ -3475,6 +3509,72 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         else:
             placer.add_box((lx, ly - f * 0.95, lx + text_width(j['name'], f), ly + f * 0.25), text=True)
 
+    # cities: a black dot and its name beside it, before the point labels so
+    # it always gets a spot. The dot goes to the spot nearest to where
+    # city_schematic_pos put it that is just clear of every road and
+    # junction and lies on the real side of each nearby road (the sheet's
+    # 'Kant' column, from osm_city_sides.py: the A2 bends east around Den
+    # Bosch, so the city lies west of it); if no spot satisfies every side,
+    # the one breaking the fewest.
+    screen_polys = {eid: [(X(x), Y(y)) for x, y in poly] for eid, poly in polylines.items()}
+
+    def side_of(x, y, eid):
+        """'L' or 'R' of (x, y), looking along the segment's line (From -> To)."""
+        best = None
+        poly = screen_polys[eid]
+        for (ax, ay), (bx, by) in zip(poly, poly[1:]):
+            dx, dy = bx - ax, by - ay
+            L2 = dx * dx + dy * dy
+            t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / L2))
+            qx, qy = ax + t * dx, ay + t * dy
+            d = math.hypot(x - qx, y - qy)
+            if best is None or d < best[0]:
+                best = (d, dx, dy, qx, qy)
+        _d, dx, dy, qx, qy = best
+        # screen y points down: flip it so L/R match the real map's
+        return 'L' if dy * (x - qx) - dx * (y - qy) > 0 else 'R'
+
+    ref_city_svg = []
+    for c in cities or []:
+        cx, cy = X(c['pos'][0]), Y(c['pos'][1])
+        r_dot, gap = REF_CITY_DOT_R, 2.5
+        sides = [(eid, sd) for eid, sd in c.get('sides', []) if eid in screen_polys]
+
+        def dot_free(x, y):
+            box = (x - r_dot - gap, y - r_dot - gap, x + r_dot + gap, y + r_dot + gap)
+            return not placer._hits_line(box) and not placer._hits_box(box, None)
+
+        def wrong_sides(x, y):
+            return sum(1 for eid, sd in sides if side_of(x, y, eid) != sd)
+        spots = [(cx, cy)] + [(cx + d * math.cos(a * math.pi / 12), cy + d * math.sin(a * math.pi / 12))
+                              for d in range(2, 161, 2) for a in range(24)]
+        best = None
+        for i, (x, y) in enumerate(spots):
+            if not dot_free(x, y):
+                continue
+            key = (wrong_sides(x, y), i)
+            if best is None or key < best[0]:
+                best = (key, x, y)
+                if key[0] == 0:
+                    break
+        if best:
+            _key, cx, cy = best
+        placer.add_box((cx - r_dot, cy - r_dot, cx + r_dot, cy + r_dot))
+        f = REF_CITY_FONT
+        w, h = text_width(c['name'], f), f * LINE_HEIGHT
+        near = placer.place_near(cx, cy, w, h, 0, pref_side=1, clear=r_dot + 1)
+        if near:
+            box, rot = near
+        else:
+            box, _leader = placer.place(cx, cy, w, h, 0, pref_side=1, clear=r_dot + 1)
+            rot = None
+        tf = f' transform="rotate({rot[0]} {cx:.1f} {cy:.1f})"' if rot else ''
+        ref_city_svg.append(
+            f'<g class="ref-city"><circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r_dot}" fill="#1A1A1A"/>'
+            f'<text x="{box[0]:.1f}" y="{box[1] + f * BASELINE:.1f}"{tf} font-size="{f}" font-weight="700" '
+            f'fill="#1A1A1A" stroke="#FAFAF7" stroke-width="{f * 0.28:.2f}" stroke-linejoin="round" '
+            f'paint-order="stroke">{html_lib.escape(c["name"], quote=False)}</text></g>')
+
     via_by_edge = defaultdict(list)
     for p in points:
         via_by_edge[p['edge_id']].append(p)
@@ -3682,34 +3782,6 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                     f'stroke-linejoin="round" paint-order="stroke">{html_lib.escape(name)}</text>')
                 break
 
-    # decorative city names: placed last, so they only take spots no
-    # functional label needed; a name that can't sit close to its dot
-    # (within about 2.5 lines) is left out rather than drawn somewhere
-    # misleading
-    city_svg = []
-    for c in sorted(cities or [], key=lambda c: -CITY_FONT[c['tier']]):
-        size = CITY_FONT[c['tier']]
-        big = c['tier'] == 'Large'
-        shown = c['name'].upper() if big else c['name']
-        w = text_width(shown, size) * 1.08 + (len(shown) * 1.2 if big else 0)
-        h = size * LINE_HEIGHT
-        cx, cy = X(c['pos'][0]), Y(c['pos'][1])
-        found = placer._search(cx, cy, w, h, -90, 1, 4.0, None, True)
-        if not found:
-            continue
-        box, crossing = found
-        ex, ey = nearest_on_box(cx, cy, box)
-        if math.hypot(ex - cx, ey - cy) > 4.0 + 2.5 * h:
-            continue
-        placer._accept(box, cx, cy, 4.0, h, crossing, leader=False)
-        spacing = ' letter-spacing="1.2"' if big else ''
-        city_svg.append(
-            f'<g class="city"><circle cx="{cx:.1f}" cy="{cy:.1f}" r="{2.2 if big else 1.8}" fill="{CITY_COLOUR}"/>'
-            f'<text x="{(box[0] + box[2]) / 2:.1f}" y="{box[1] + size * BASELINE:.1f}" text-anchor="middle" '
-            f'font-family="Georgia, \'Times New Roman\', serif" font-style="italic" font-size="{size}"{spacing} '
-            f'fill="{CITY_COLOUR}" stroke="#FAFAF7" stroke-width="{size * 0.28:.1f}" stroke-linejoin="round" '
-            f'paint-order="stroke" opacity="0.92">{html_lib.escape(shown, quote=False)}</text></g>')
-
     # the main holiday route (CORRIDOR) as a translucent glow behind its
     # roads: the main route stronger, its fixed alternatives lighter
     for seg in segments:
@@ -3812,7 +3884,9 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 for fa, fb, leg in (legs if len(legs) > 1 else []):
                     label = f'{leg:.1f}' if leg < 10 else f'{leg:.0f}'     # always km (see the legend)
                     w, h = text_width(label, fl) * 1.1 + fl * 0.8, fl * 1.35
-                    x, y, angle = spot_on_line(placer, screen_poly, w, h, fa, fb, road_label_boxes)
+                    # a tag never covers a road number, nor a bridge or tunnel bar
+                    bar_boxes = [pm['box'] for pm in point_marks if pm['cat'] in BAR_CATEGORIES]
+                    x, y, angle = spot_on_line(placer, screen_poly, w, h, fa, fb, road_label_boxes + bar_boxes)
                     dist_tags.append(
                         f'<g class="dist-label dist-fuel-leg" transform="translate({x:.1f} {y:.1f}) rotate({angle:.1f})">'
                         f'<rect x="{-w/2:.1f}" y="{-h/2:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{h/2:.1f}" '
@@ -3886,7 +3960,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
 
     # region blob labels: over the roads/junctions, under the point labels
     parts.append(region_blob_label_svg)
-    parts.extend(city_svg)
+    parts.extend(ref_city_svg)
 
     # point labels on top of everything else (their halo keeps them
     # readable where they have to cross a line)
@@ -3941,9 +4015,9 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
     points = load_points_v2(wb, junctions)
     pois = load_pois(wb, junctions, {s['edge_id']: (s['from'], s['to']) for s in segments})
     regions = load_natural_regions(wb)
-    # the decorative landscape layer (terrain + city names); the print
-    # version leaves it out (landscape=False)
-    cities = load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat) if landscape else []
+    cities = load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat)
+    # the decorative landscape layer (terrain); the print version leaves it
+    # out (landscape=False)
     terrain = load_terrain(wb) if landscape else {}
 
     # river positions: project River Junctions geographically the same way,
@@ -3962,7 +4036,11 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
                 rj_latlon[rid] = (lat, lon)
                 x = (lon - centre_lon) * cos_lat * UNIT_PER_DEGREE
                 y = (centre_lat - lat) * UNIT_PER_DEGREE
-                river_pos[rid] = (x, y)
+                # between the junctions around it, like a city: a river
+                # node keeps its place relative to the roads however the
+                # schematic layout moved them (the Biesbosch stays by the
+                # A27, not next to the A16)
+                river_pos[rid] = city_schematic_pos(x, y, geo_pos, pos)
         river_junction_ids = set(river_pos)  # before point positions are merged in below
         polylines_tmp = build_road_polylines(junctions, segments, pos, roads)
         pts_by_edge = defaultdict(list)
@@ -4003,9 +4081,11 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
                 if pt is None:
                     bad_rows.append(f"  {fid} -> {tid} ({river}): {node_id} is not a known "
                                      f"Point ID or River Junction ID")
-                elif pt['category'] != 'brug (rivier)':
+                elif pt['category'] not in ('brug (rivier)', 'tunnel'):
+                    # a river crosses a road at a bridge, or over a tunnel
+                    # (the Drechttunnel under the Oude Maas)
                     bad_rows.append(f"  {fid} -> {tid} ({river}): {node_id} \"{pt['name']}\" "
-                                     f"has Category \"{pt['category']}\", not \"brug (rivier)\"")
+                                     f"has Category \"{pt['category']}\", not \"brug (rivier)\" or \"tunnel\"")
             river_segs.append({'from': fid, 'to': tid,
                                'name': local_river_name(river, fid, tid, rj_latlon, point_by_id, junctions)})
         if bad_rows:
@@ -4100,7 +4180,7 @@ PRINT_FORCE_VISIBLE_CSS = (
 
 
 _PRINT_SCALED = ('POINT_FONT', 'POINT_SUB_FONT', 'MAP_POI_FONT', 'MAP_ROAD_FONT', 'JUNCTION_LABEL_FONT',
-                 'MAP_DIST_POINT_FONT', 'MAP_DIST_SEGMENT_FONT', 'MAP_RIVER_FONT')
+                 'MAP_DIST_POINT_FONT', 'MAP_DIST_SEGMENT_FONT', 'MAP_RIVER_FONT', 'REF_CITY_FONT', 'REF_CITY_DOT_R')
 
 
 @contextlib.contextmanager
@@ -4260,10 +4340,10 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
   .poi {{ display:none; }}
   #stage.pois-on .poi {{ display:block; }}
   .poi-name {{ font-weight:bold; }}
-  /* decorative landscape layer and city names: one toggle, off by
+  /* decorative landscape layer: one toggle, off by
      default (the layer's filters are heavy) */
-  .terrain, .city {{ display:none; }}
-  #stage.terrain-on .terrain, #stage.terrain-on .city {{ display:block; }}
+  .terrain {{ display:none; }}
+  #stage.terrain-on .terrain {{ display:block; }}
 </style>
 </head><body>
 <div id="controls">
@@ -4278,7 +4358,7 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
     <button id="poiToggle" class="active" title="Bezienswaardigheden aan/uit">&#9733;</button>
     <button id="gpsToggle" title="Mijn locatie volgen">&#128205;</button>
     <button id="legendToggle" title="Legenda aan/uit">L</button>
-    <button id="terrainToggle" title="Landschap (bos, bergen, steden en stadsnamen) aan/uit">&#9968;</button>
+    <button id="terrainToggle" title="Landschap (bos en bergen) aan/uit">&#9968;</button>
   </div>
 </div>
 {legend_html}
