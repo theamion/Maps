@@ -201,15 +201,29 @@ becomes Meuse in France). Only stretches of at least `RIVER_LABEL_MIN_LENGTH`
 SVG units get a name, longest first, beside the line on a free spot, and the
 same name again only `RIVER_LABEL_REPEAT` further on.
 
-### Main route highlight (Kaart only)
+### Destinations and route highlight (Kaart only)
 
-The main holiday route has a translucent golden glow behind its roads
-(`CORRIDOR` in `mapmaking.py`): the shortest route Vught → Berwang (A2, A61,
-A6/A5/A8/A7) is stronger, and its fixed alternatives are lighter: A6/A7
-(Walldorf → Weinsberg → Feuchtwangen/Crailsheim), A6/A81/A8 (Weinsberg →
-Leonberg) and the northern A4/A3/A7 (Kerpen → Frankfurter Kreuz → Biebelried →
-Feuchtwangen/Crailsheim → Ulm). Each chain is the shortest route through its
-junctions, in order. The glow is in the print version too.
+`MAP_DESTINATIONS` in `mapmaking.py` lists the destinations: Berwang and
+Serfaus (on when the page opens), and Val Gardena, Bad Bentheim, Soete Haert,
+Wirfttal and Coffee Ride (off). Each is a toggle in Weergave (and in the
+map's own button panel). A destination's routes are its main route (the
+shortest one from Vught, through `via` in order: Serfaus via Lindau) and one
+route per chain in `alternatives`: the shortest route from Vught through that
+chain to the destination. Berwang's alternatives are A6/A7 (Walldorf →
+Weinsberg → Feuchtwangen/Crailsheim), A6/A81/A8 (Weinsberg → Leonberg) and
+the northern A4/A3/A7 (Kerpen → Frankfurter Kreuz → Biebelried →
+Feuchtwangen/Crailsheim → Ulm). Serfaus has the A81 and A3/A7 ones plus the
+way over Füssen and the Fernpass.
+
+A switched-on destination's routes have a translucent golden glow behind
+their roads: main routes stronger, alternatives lighter. The print version
+has the glow of the destinations that are on by default.
+
+Zoomed out, a destination shows only the stretches of its routes that belong
+to a road making up at least `MAP_ROUTE_ROAD_SHARE` (15%) of that route's
+length, counted per route. For Vught → Berwang those are the A61, A8 and A7
+(the A2, A67 and A5 are each 5-6% and stay hidden), so the line has gaps.
+See also Zoom levels of roads below.
 
 Between two bridges close together on the same road (a river that crosses
 a motorway twice), a mild bow would lie right on that road. A river's bow
@@ -482,31 +496,33 @@ line it's labelling.
 
 ### Zoom levels of roads (Kaart, interactive page only)
 
-Zoomed out, the interactive map shows only the main routes; the other roads
-appear as you zoom in. The `Zoomniveau` column in the Segments tab sets this
-per segment:
+Zoomed out, the interactive map shows only the main stretches of the
+switched-on destinations (see Destinations and route highlight above). The
+other roads appear as you zoom in. The `Zoomniveau` column in the Segments
+tab sets per segment when:
 
 | Zoomniveau | Shows | Currently |
 |---|---|---|
-| 0 | always | A2 (NL), A67, A61, A5, A3 (DE), A7, A8, S16, plus the links that join them (A46/A44 Wanlo–Jackerath, A6 Hockenheim–Walldorf) |
-| 1 | from `ROAD_ZOOM_LEVELS[0]` (scale 0.3) | the other motorways |
+| 1 | from `ROAD_ZOOM_LEVELS[0]` (scale 0.3) | motorways |
 | 2 | from `ROAD_ZOOM_LEVELS[1]` (scale 0.6) | B-, N- and local roads |
 
-An empty cell means 1 for a motorway (A../S..) and 2 for anything else.
-Everything of a segment follows its level: the line, its fuel stations,
-bridges and tunnels with their names, and its distance tags. A junction
-stays visible as long as one of its roads is visible.
+An empty cell means 1 for a motorway (A../S..) and 2 for anything else; 0
+counts as 1. A destination's main stretches stay visible at every zoom
+while it's on. Everything of a segment follows its visibility: the line, its
+fuel stations, bridges and tunnels with their names, and its distance tags.
+A junction stays visible as long as one of its roads is visible.
 
-While zoomed out (below scale 0.3), the main routes carry big overview road
-numbers instead of the per-segment ones: upright, in the same pill style,
-and scaled by the page's script to `OVERVIEW_ROAD_FONT_PX` on screen at
-every zoom. `assign_overview_labels()` gives every main road one label
-(shortest road first, so a short road like the A67 isn't crowded out), then
-repeats on long roads every `OVERVIEW_ROAD_CLEARANCE` SVG units. Labels never
-overlap down to `OVERVIEW_REF_SCALE` (a phone's whole-map view), and a road
-with less than `OVERVIEW_MIN_ROAD_KM` of main route (a link) gets none. From
-scale 0.3 the per-segment road numbers take over. The print map and PDF show
-all roads and only the per-segment numbers.
+While zoomed out (below scale 0.3), the visible stretches carry big overview
+road numbers instead of the per-segment ones: upright, in the same pill
+style, and scaled by the page's script to `OVERVIEW_ROAD_FONT_PX` on screen
+at every zoom. `assign_overview_labels()` gives every road one label
+(shortest road first, so a short road isn't crowded out), repeats on long
+roads every `OVERVIEW_ROAD_CLEARANCE` SVG units, and gives a destination its
+own label for a road whose other labels lie on another destination's
+stretch. Labels never overlap down to `OVERVIEW_REF_SCALE` (a phone's
+whole-map view); each one shows only while one of its destinations is on.
+From scale 0.3 the per-segment road numbers take over. The print map and PDF
+show all roads and only the per-segment numbers.
 
 ### Legend (Kaart only)
 
@@ -740,8 +756,8 @@ in `mapmaking.py`, and `ICON_SIZE`, `FUEL_BRAND_COLOURS`, `FOOD_BRAND_COLOURS`,
 `FUEL_ICON_FILES`, `FOOD_ICON_FILES` in `map_icons.py`. For marker declutter:
 `MARKER_TIER_CLEARANCES`/`MARKER_TIER_ZOOM`. For road labels: `MAP_ROAD_FONT`,
 `MAP_ROAD_LABEL_CLEARANCE`. For road zoom levels: `ROAD_ZOOM_LEVELS`,
-`OVERVIEW_ROAD_FONT_PX`, `OVERVIEW_ROAD_CLEARANCE`, `OVERVIEW_REF_SCALE`,
-`OVERVIEW_MIN_ROAD_KM`.
+`OVERVIEW_ROAD_FONT_PX`, `OVERVIEW_ROAD_CLEARANCE`, `OVERVIEW_REF_SCALE`. For
+destinations: `MAP_DESTINATIONS`, `MAP_ROUTE_ROAD_SHARE`.
 
 ## OpenStreetMap checks
 
@@ -860,7 +876,7 @@ python3 osm_segment_distances.py --apply
 |-------|----------|---------|
 | `Junctions` | ID, name, roads meeting here, country, lat/lon, layout region, `Geography lock`, `Max move`, tier, type | all scripts |
 | `Roads` | Road ID, number, hierarchy (Primary/Secondary/Connector/Local), layout parameters | mapmaking |
-| `Segments` | Road edges between junctions: `Edge ID`, `From ID`, `To ID`, `Road`, `Distance (km)`, optional `Exit direction (From)`/`Exit direction (To)`, `Zoomniveau` (0/1/2, see Zoom levels of roads) | mapmaking, segment check |
+| `Segments` | Road edges between junctions: `Edge ID`, `From ID`, `To ID`, `Road`, `Distance (km)`, optional `Exit direction (From)`/`Exit direction (To)`, `Zoomniveau` (1/2, see Zoom levels of roads) | mapmaking, segment check |
 | `Points` | Bridges, tunnels, fuel stations and rest areas placed along a segment (`Edge ID`, `PositionOnEdge`), incl. `Fuel brand`, `Food brand(s)` and `Side direction` | mapmaking, serways_brands |
 | `River Junctions`, `River Segments` | River network | mapmaking (Kaart) |
 | `Border Nodes`, `Border Segments` | Country borders | mapmaking (Kaart) |

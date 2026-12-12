@@ -701,19 +701,21 @@ VALID_HIERARCHIES = {'Primary', 'Secondary', 'Connector', 'Local'}
 
 def segment_zoom_level(seg):
     """Zoom stage at which a segment shows on the interactive map: its
-    'Zoomniveau' (0 = main route, always shown; 1 = other motorways;
-    2 = the rest) or, when empty, 1 for a motorway (A../S..) and 2 for
-    anything else."""
+    'Zoomniveau' (1 = motorways, 2 = the rest; 0 counts as 1) or, when
+    empty, 1 for a motorway (A../S..) and 2 for anything else. Zoomed out
+    (stage 0) only the switched-on destinations' main stretches show - see
+    MAP_DESTINATIONS."""
     z = seg.get('zoom')
     if z in (0, 1, 2):
-        return int(z)
+        return max(1, int(z))
     base = (seg.get('road') or '').split('(')[0].split('/')[0].strip()
     return 1 if base[:1] in 'AS' and base[1:2].isdigit() else 2
 
 
 def zoom_wrap(svg, level, extra=''):
     """svg in a group that only shows from zoom stage `level` on (see
-    ROAD_ZOOM_LEVELS); level 0 needs no group unless `extra` classes."""
+    ROAD_ZOOM_LEVELS), or zoomed out too while a destination named in
+    `extra` (ov-<key> classes) is switched on."""
     cls = ' '.join(c for c in ((f'zl{level}' if level else ''), extra) if c)
     return f'<g class="{cls}">{svg}</g>' if cls and svg else svg
 
@@ -1253,18 +1255,19 @@ def assign_road_labels(segments, polylines, X, Y, clearance=MAP_ROAD_LABEL_CLEAR
 
 
 OVERVIEW_REF_SCALE = 0.08     # overview labels never overlap down to this zoom (a phone's whole-map view)
-OVERVIEW_MIN_ROAD_KM = 40     # a main-route road shorter than this (a link like the A6 at Walldorf) gets no overview label
 
 
-def assign_overview_labels(segments, polylines, X, Y):
-    """The big overview road numbers on the main routes (Zoomniveau 0).
-    They keep the same on-screen size at every zoom, so in SVG units they
-    grow as the map zooms out: two labels must not overlap down to
-    OVERVIEW_REF_SCALE. Per road (longest first), its longest segments
-    first, a spot along the segment (middle first) is taken when it's
-    OVERVIEW_ROAD_CLEARANCE from the same road's labels and clear of every
-    label already placed. Short links between main roads get none.
-    Returns {edge_id: (label_text, x, y, angle_deg)}."""
+def assign_overview_labels(segments, seg_ov, polylines, X, Y):
+    """The big overview road numbers on the destinations' main stretches
+    (seg_ov: edge id -> destination keys that show it zoomed out). They
+    keep the same on-screen size at every zoom, so in SVG units they grow
+    as the map zooms out: two labels must not overlap down to
+    OVERVIEW_REF_SCALE. Every road first gets one label (shortest road
+    first, so a short one isn't crowded out), long roads then a repeat
+    every OVERVIEW_ROAD_CLEARANCE, and finally every destination that has
+    a road without a label of its own gets one on its stretch. A spot is a
+    point along a segment (middle first) clear of every label placed.
+    Returns {edge_id: (label_text, x, y, angle_deg, destination keys)}."""
     groups = defaultdict(list)
     for seg in segments:
         poly = polylines.get(seg['edge_id'])
@@ -1276,11 +1279,14 @@ def assign_overview_labels(segments, polylines, X, Y):
     mine = defaultdict(list)
     fracs = (0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9)
 
-    def place(canon, limit):
+    def place(canon, limit, only=None):
         w, h = (1.1 + len(canon) * 0.62) * f + f * 0.4, 1.35 * f + f * 0.4
+        placed = 0
         for seg in sorted(groups[canon], key=lambda sg: -(sg.get('dist_km') or 0)):
-            if len(mine[canon]) >= limit:
+            if placed >= limit:
                 return
+            if only and only not in seg_ov[seg['edge_id']]:
+                continue
             for frac in fracs:
                 (mx, my), ang = point_at_fraction_on_polyline(polylines[seg['edge_id']], frac)
                 sx, sy = X(mx), Y(my)
@@ -1291,16 +1297,19 @@ def assign_overview_labels(segments, polylines, X, Y):
                     continue
                 boxes.append(box)
                 mine[canon].append((sx, sy))
-                chosen[seg['edge_id']] = (canon, sx, sy, ang)
+                chosen[seg['edge_id']] = (canon, sx, sy, ang, set(seg_ov[seg['edge_id']]))
+                placed += 1
                 break
 
-    roads_kept = [k for k in groups if road_km[k] >= OVERVIEW_MIN_ROAD_KM]
-    # every road its first label, shortest first (fewest spots to choose
-    # from), then the long ones their repeats
-    for canon in sorted(roads_kept, key=lambda k: road_km[k]):
+    for canon in sorted(groups, key=lambda k: road_km[k]):
         place(canon, 1)
-    for canon in sorted(roads_kept, key=lambda k: -road_km[k]):
+    for canon in sorted(groups, key=lambda k: -road_km[k]):
         place(canon, 99)
+    for canon in groups:
+        keys = set().union(*(seg_ov[sg['edge_id']] for sg in groups[canon]))
+        for key in sorted(keys):
+            if not any(c == canon and key in ks for c, _x, _y, _a, ks in chosen.values()):
+                place(canon, 1, only=key)
     return chosen
 
 
@@ -3054,7 +3063,7 @@ def build_legend_html():
          'Weg (kleur per wegnummer)'),
         (f'<line x1="-11" y1="0" x2="11" y2="0" stroke="{CORRIDOR_GLOW_COLOUR}" stroke-width="12" opacity="0.45" '
          f'stroke-linecap="round"/><line x1="-9" y1="0" x2="9" y2="0" stroke="{PALETTE[4]}" stroke-width="3" '
-         f'stroke-linecap="round"/>', 'Hoofdroute (Berwang)'),
+         f'stroke-linecap="round"/>', 'Route naar een aangezette bestemming'),
         (legend_tag_svg('45', '#185FA5', PALETTE[4]), 'Afstand knooppunt–knooppunt (km)'),
         (legend_tag_svg('12', '#B5442E', '#B5442E'), 'Afstand tussen tankstations (km)'),
         (f'<rect x="-9" y="-6" width="18" height="13" rx="6" fill="{REGION_BLOB_FILL}"/>'
@@ -3072,7 +3081,7 @@ def build_legend_html():
 
 def render_map(junctions, segments, pos, roads, points, border_data, border_node_pos,
                 river_data=None, ambiguous_crossings=None, tube_style_hierarchies=None, pois=None,
-                regions=None, tube_angles=None, cities=None, terrain=None, corridor=None, ridge_data=None):
+                regions=None, tube_angles=None, cities=None, terrain=None, destinations=None, ridge_data=None):
     """Assembles the SVG following the render order in spec section 16:
     background, borders, rivers, local -> connector -> secondary -> primary
     roads, road points, normal junctions/exits, border crossings,
@@ -3101,12 +3110,25 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # zoom stages: a segment's own, its points', and a junction's = that of
     # its most visible road (it only hides while all its roads are hidden)
     seg_zoom = {seg['edge_id']: segment_zoom_level(seg) for seg in segments}
-    junction_zoom = {}
+    # destinations: which ones show a segment zoomed out, and its glow
+    seg_ov, seg_glow = defaultdict(set), defaultdict(dict)
+    for dst in destinations or []:
+        for seg in segments:
+            pr = frozenset((seg['from'], seg['to']))
+            if pr in dst['overview']:
+                seg_ov[seg['edge_id']].add(dst['key'])
+            if pr in dst['main']:
+                seg_glow[seg['edge_id']][dst['key']] = 'main'
+            elif pr in dst['alt']:
+                seg_glow[seg['edge_id']][dst['key']] = 'alt'
+    ov_cls = lambda keys: ' '.join(f'ov-{k}' for k in sorted(keys))
+    junction_zoom, junction_ov = {}, defaultdict(set)
     for seg in segments:
         for jid in (seg['from'], seg['to']):
             junction_zoom[jid] = min(junction_zoom.get(jid, 2), seg_zoom[seg['edge_id']])
-    overview_labels = assign_overview_labels([sg for sg in segments if seg_zoom[sg['edge_id']] == 0],
-                                             polylines, X, Y)
+            junction_ov[jid] |= seg_ov[seg['edge_id']]
+    overview_labels = assign_overview_labels([sg for sg in segments if seg_ov[sg['edge_id']]],
+                                             seg_ov, polylines, X, Y)
 
     parts = [f'<svg width="{width:.0f}" height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}" '
              f'xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">',
@@ -3839,9 +3861,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 text_svg += map_icons.badge_row_svg(badge_entries, rot[2][0], rot[2][1])
         elif badge_entries:
             text_svg += map_icons.badge_row_svg(badge_entries, box[0], box[1] + name_h)
-        zl = seg_zoom.get(p.get('edge_id'), 0)
-        point_leader_svg.append(zoom_wrap(leader_svg, zl))
-        point_label_svg.append(zoom_wrap(text_svg, zl))
+        if p.get('edge_id') in seg_zoom:
+            oc = ov_cls(seg_ov[p['edge_id']])
+            leader_svg = zoom_wrap(leader_svg, seg_zoom[p['edge_id']], oc)
+            text_svg = zoom_wrap(text_svg, seg_zoom[p['edge_id']], oc)
+        point_leader_svg.append(leader_svg)
+        point_label_svg.append(text_svg)
 
     # river names, in the local language, along the river beside its line:
     # longest stretches first, and a name only again once it is
@@ -3883,25 +3908,32 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                     f'stroke-linejoin="round" paint-order="stroke">{html_lib.escape(name)}</text>')
                 break
 
-    # the main holiday route (CORRIDOR) as a translucent glow behind its
-    # roads: the main route stronger, its fixed alternatives lighter
+    # the switched-on destinations' routes as a translucent glow behind
+    # their roads: main routes stronger, alternatives lighter; on paper the
+    # destinations that are on by default
+    default_keys = {dst['key'] for dst in destinations or [] if dst['default']}
     for seg in segments:
-        kind = (corridor or {}).get(frozenset((seg['from'], seg['to'])))
         poly = polylines.get(seg['edge_id'])
-        if not kind or not poly:
+        if not seg_glow[seg['edge_id']] or not poly:
             continue
         d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in poly)
+        for kind in ('alt', 'main'):
+            keys = {k for k, kd in seg_glow[seg['edge_id']].items() if kd == kind}
+            if not keys:
+                continue
         # a gradient across its width: CORRIDOR_GLOW_LAYERS stacked strokes,
         # each narrower than the last, so the opacity builds up towards the
         # middle (roughly the strength of `opacity`) and fades out to the
         # edges - without a blur filter, which the PDF converter can't do
-        glow_w, opacity = (CORRIDOR_GLOW_WIDTH, 0.45) if kind == 'main' else (CORRIDOR_GLOW_WIDTH * 0.7, 0.3)
-        n = CORRIDOR_GLOW_LAYERS
-        layer_opacity = 1 - (1 - opacity) ** (1 / n)
-        glow = ''.join(f'<path class="route-glow" d="{d}" stroke="{CORRIDOR_GLOW_COLOUR}" '
-                       f'stroke-width="{glow_w * (1 - i / n):.1f}" fill="none" stroke-linecap="round" '
-                       f'stroke-linejoin="round" opacity="{layer_opacity:.3f}"/>' for i in range(n))
-        parts.append(zoom_wrap(glow, seg_zoom.get(seg['edge_id'], 0)))
+            glow_w, opacity = (CORRIDOR_GLOW_WIDTH, 0.45) if kind == 'main' else (CORRIDOR_GLOW_WIDTH * 0.7, 0.3)
+            n = CORRIDOR_GLOW_LAYERS
+            layer_opacity = 1 - (1 - opacity) ** (1 / n)
+            glow = ''.join(f'<path class="route-glow" d="{d}" stroke="{CORRIDOR_GLOW_COLOUR}" '
+                           f'stroke-width="{glow_w * (1 - i / n):.1f}" fill="none" stroke-linecap="round" '
+                           f'stroke-linejoin="round" opacity="{layer_opacity:.3f}"/>' for i in range(n))
+            cls = ' '.join(['glow'] + [f'gl-{k}' for k in sorted(keys)] + (['glow-print'] if keys & default_keys else []))
+            parts.append(zoom_wrap(f'<g class="{cls}">{glow}</g>', seg_zoom[seg['edge_id']],
+                                   ov_cls(seg_ov[seg['edge_id']])))
 
     # 4-7. roads, local -> connector -> secondary -> primary (so primary
     # draws on top), each with a white casing underneath for separation
@@ -4016,9 +4048,9 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 parts.append(f'<text class="debug-label" x="{midx:.1f}" y="{midy:.1f}" '
                              f'font-size="7" fill="#1A6B3C" font-weight="bold">{seg["edge_id"]}</text>')
             # everything of this segment shows from its zoom stage on
-            if zl:
-                parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), zl)]
-                dist_tags[n_tags:] = [zoom_wrap(''.join(dist_tags[n_tags:]), zl)]
+            oc = ov_cls(seg_ov[seg['edge_id']])
+            parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), zl, oc)]
+            dist_tags[n_tags:] = [zoom_wrap(''.join(dist_tags[n_tags:]), zl, oc)]
 
     # road-number labels, on top of the road lines themselves
     parts.extend(road_label_svg)
@@ -4041,7 +4073,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                          f'stroke="#999" stroke-width="0.6" stroke-dasharray="2,2"/>')
         tf = f' transform="rotate({rot[0]} {rot[1]:.1f} {rot[2]:.1f})"' if rot else ''
         parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}"{tf} font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
-        parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 0))]
+        parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 1), ov_cls(junction_ov[jid]))]
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'BorderCrossing':
@@ -4061,7 +4093,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                          f'stroke="#999" stroke-width="0.6" stroke-dasharray="2,2"/>')
         tf = f' transform="rotate({rot[0]} {rot[1]:.1f} {rot[2]:.1f})"' if rot else ''
         parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}"{tf} font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
-        parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 0))]
+        parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 1), ov_cls(junction_ov[jid]))]
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'Tripoint':
@@ -4083,11 +4115,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # out; the page's script scales each one (.ovs) to the same on-screen
     # size at every zoom, so they stay readable on the whole-map view
     f = OVERVIEW_ROAD_FONT_PX
-    for eid, (canon, sx, sy, _ang) in overview_labels.items():
+    for eid, (canon, sx, sy, _ang, keys) in overview_labels.items():
         colour = road_colours.get(canon, '#888')
         rw, rh = f * 1.1 + len(canon) * f * 0.62, f * 1.35
+        ol = ' '.join(f'ol-{k}' for k in sorted(keys))
         parts.append(
-            f'<g class="overview-label" transform="translate({sx:.1f} {sy:.1f})"><g class="ovs">'
+            f'<g class="overview-label {ol}" transform="translate({sx:.1f} {sy:.1f})"><g class="ovs">'
             f'<rect x="{-rw/2:.1f}" y="{-rh/2:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="{rh/2:.1f}" fill="#FAFAF7"/>'
             f'<rect x="{-rw/2:.1f}" y="{-rh/2:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="{rh/2:.1f}" '
             f'fill="{colour}" fill-opacity="0.22" stroke="{colour}" stroke-width="{f * 0.12:.2f}"/>'
@@ -4265,13 +4298,13 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
                 border_node_pos[bnid] = (x, y)
 
     ambiguous = []
-    corridor = corridor_pairs(xlsx_path)
+    destinations = destination_routes(xlsx_path)
     svg, road_colours, width, height, segments_geo, label_stats = render_map(
         junctions, segments, pos, roads, points, border_data or {}, border_node_pos,
         river_data={'segments': river_segs, 'pos': river_pos} if river_segs else None,
         ridge_data={'segments': ridge_segs, 'pos': ridge_pos} if ridge_segs else None,
         ambiguous_crossings=ambiguous, tube_style_hierarchies=tube_style_hierarchies, pois=pois,
-        regions=regions, tube_angles=tube_angles, cities=cities, terrain=terrain, corridor=corridor,
+        regions=regions, tube_angles=tube_angles, cities=cities, terrain=terrain, destinations=destinations,
     )
     segments_geo_json = json.dumps(segments_geo)
     legend_html = build_legend_html()
@@ -4284,6 +4317,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
     }
     return {
         'svg': svg, 'legend_html': legend_html, 'segments_geo_json': segments_geo_json,
+        'destinations': destinations,
         'width': width, 'height': height, 'title': title, 'stats': stats,
     }
 
@@ -4298,6 +4332,8 @@ PRINT_FORCE_VISIBLE_CSS = (
     ' .marker-tier-1, .marker-tier-2, .marker-tier-3, .marker-tier-4 { display: block; }'
     ' .bridge-length-label { display: block; }'
     ' .overview-label { display: none; }'
+    # route glows: only the destinations that are on by default
+    ' .glow:not(.glow-print) { display: none; }'
     ' .debug-label, .dist-label { display: none; }'
     # junction-to-junction distances and the stretches between fuel stops
     # on paper, not the distances of bridges and tunnels
@@ -4415,6 +4451,17 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
     """Builds the geography-preserving, interactive map page. Returns (html, stats)."""
     core = _build_map_core(xlsx_path, title, tube_style_hierarchies, tube_angles)
     svg, legend_html, segments_geo_json = core['svg'], core['legend_html'], core['segments_geo_json']
+    dests = core['destinations']
+    # per destination: its stretches shown zoomed out, its overview road
+    # numbers and its glow, each only while it's switched on
+    dest_css = '\n'.join(
+        f'  #stage.on-{d["key"]} .ov-{d["key"]} {{ display:block !important; }}\n'
+        f'  #stage.on-{d["key"]}:not(.z1) .overview-label.ol-{d["key"]} {{ display:block; }}\n'
+        f'  #stage.on-{d["key"]} .glow.gl-{d["key"]} {{ display:block; }}' for d in dests)
+    dest_buttons = ''.join(
+        f'\n    <button class="dest-toggle{" active" if d["default"] else ""}" data-dest="{d["key"]}" '
+        f'title="{html_lib.escape(d["title"])}">{d["sym"]}</button>' for d in dests)
+    stage_classes = ' '.join(['pois-on', 'distances-on'] + [f'on-{d["key"]}' for d in dests if d['default']])
 
     html = f'''<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
@@ -4461,7 +4508,8 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
      once zoomed in - see ROAD_ZOOM_LEVELS; the per-segment road numbers
      replace the overview ones from the first stage on */
   #stage:not(.z1) .zl1, #stage:not(.z2) .zl2, #stage:not(.z1) .road-num {{ display:none !important; }}
-  #stage.z1 .overview-label {{ display:none; }}
+  .overview-label, .glow {{ display:none; }}
+{dest_css}
   .debug-label {{ display:none; }}
   #stage.debug-mode .debug-label {{ display:block; }}
   /* segment/point distances - own zoom-gated toggle, on by default */
@@ -4489,11 +4537,11 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
     <button id="poiToggle" class="active" title="Bezienswaardigheden aan/uit">&#9733;</button>
     <button id="gpsToggle" title="Mijn locatie volgen">&#128205;</button>
     <button id="legendToggle" title="Legenda aan/uit">L</button>
-    <button id="terrainToggle" title="Landschap (bos en bergen) aan/uit">&#9968;</button>
+    <button id="terrainToggle" title="Landschap (bos en bergen) aan/uit">&#9968;</button>{dest_buttons}
   </div>
 </div>
 {legend_html}
-<div id="wrap"><div id="stage" class="pois-on distances-on">{svg}</div></div>
+<div id="wrap"><div id="stage" class="{stage_classes}">{svg}</div></div>
 <script>
 (function() {{
   const wrap = document.getElementById('wrap');
@@ -4510,6 +4558,13 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
   const MAP_MAX_ZOOM = {MAP_MAX_ZOOM};
   const ROAD_ZOOM_LEVELS = {json.dumps(ROAD_ZOOM_LEVELS)};  // scale per road zoom stage (Zoomniveau)
   const overviewLabels = stage.querySelectorAll('.ovs');
+  // destination toggles: a destination's routes (zoomed out) and glow
+  document.querySelectorAll('.dest-toggle').forEach(b => {{
+    b.onclick = () => {{
+      const on = stage.classList.toggle('on-' + b.dataset.dest);
+      b.classList.toggle('active', on);
+    }};
+  }});
   let scale = 1, panX = 0, panY = 0;
   let minZoom = 0.15;        // lowered to the fit-everything scale by fitView()
   let userMoved = false;     // until the user zooms or pans, a resize re-fits
@@ -4771,38 +4826,72 @@ DEFAULT_BRANCHES = [
     ["Weinsberg", "Leonberg"],  # A81
 ]
 
-# the main holiday route, highlighted on the Kaart as a translucent glow
-# behind its roads: 'main' is the shortest route between its two ends, each
-# chain in 'alternatives' the shortest route through those junctions in order
-CORRIDOR = dict(
-    main=("Vught", "Berwang"),            # A2, A61, A6/A5/A8/A7
-    alternatives=[
-        ["Walldorf", "Weinsberg", "Feuchtwangen/Crailsheim"],   # A6/A7
-        ["Weinsberg", "Leonberg"],                              # A6/A81/A8
-        ["Kerpen", "Köln-West", "Frankfurter Kreuz", "Biebelried",
-         "Feuchtwangen/Crailsheim", "Ulm/Elchingen"],           # bovenlangs: A4/A3/A7
-    ],
-)
+# destinations on the Kaart, each one a toggle in Weergave (`default`: on
+# when the page opens). A destination's routes are its main route (the
+# shortest one through `via` in order) and one per chain in `alternatives`
+# (the shortest route from start through that chain to the destination).
+# Zoomed out, the map shows only the stretches of a switched-on route that
+# belong to a road making up at least MAP_ROUTE_ROAD_SHARE of that route's
+# length, with a big overview road number; its routes also glow.
+MAP_ROUTE_ROAD_SHARE = 0.15
+_ALT_A6_A7 = ["Walldorf", "Weinsberg", "Feuchtwangen/Crailsheim"]            # A6/A7
+_ALT_A81 = ["Weinsberg", "Leonberg"]                                          # A6/A81/A8
+_ALT_A3_A7 = ["Kerpen", "Köln-West", "Frankfurter Kreuz", "Biebelried",
+              "Feuchtwangen/Crailsheim", "Ulm/Elchingen"]                     # bovenlangs: A4/A3/A7
+MAP_DESTINATIONS = [
+    dict(key='berwang', label='Berwang', sym='Be', start='Vught', to='Berwang', default=True,
+         alternatives=[_ALT_A6_A7, _ALT_A81, _ALT_A3_A7]),
+    dict(key='serfaus', label='Serfaus', sym='Se', start='Vught', to='Serfaus', via=['Lindau'], default=True,
+         alternatives=[_ALT_A81, _ALT_A3_A7, ["Memmingen", "Grenztunnel Füssen", "Fernpass", "Zams-Landeck Ost"]]),
+    dict(key='valgardena', label='Val Gardena', sym='VG', start='Vught', to='St. Ulrich', default=False),
+    dict(key='bentheim', label='Bad Bentheim', sym='BB', start='Vught', to='Bad Bentheim', default=False),
+    dict(key='soetehaert', label='Soete Haert', sym='SH', start='Vught', to='Soete Haert', default=False),
+    dict(key='wirfttal', label='Wirfttal', sym='Wi', start='Vught', to='Wirfttal', default=False),
+    dict(key='coffeeride', label='Coffee Ride', sym='CR', start='Vught', to='Coffee Ride', default=False),
+]
 CORRIDOR_GLOW_COLOUR = "#FFC83D"
 CORRIDOR_GLOW_WIDTH = 30.0
 CORRIDOR_GLOW_LAYERS = 6
 
 
-def corridor_pairs(xlsx_path=None):
-    """{frozenset(junction pair): 'main' | 'alt'} for every segment of the
-    CORRIDOR routes (an empty dict when a name isn't found)."""
-    try:
-        junctions, segments, _sbp, _pe = load_data(xlsx_path or DEFAULT_XLSX)
-        G = build_graph(junctions, segments)
-        out = {}
-        for chain in CORRIDOR['alternatives']:
-            path, _ = build_main_route(G, [find_junction_by_name(junctions, n) for n in chain])
-            out.update({frozenset(e): 'alt' for e in zip(path, path[1:])})
-        path, _ = build_main_route(G, [find_junction_by_name(junctions, n) for n in CORRIDOR['main']])
-        out.update({frozenset(e): 'main' for e in zip(path, path[1:])})
-        return out
-    except SystemExit:
-        return {}
+def destination_routes(xlsx_path=None):
+    """Per MAP_DESTINATIONS entry: {'key', 'label', 'sym', 'default',
+    'main': junction pairs of its main route, 'alt': pairs of its
+    alternatives, 'overview': pairs on one of its routes whose road makes up
+    at least MAP_ROUTE_ROAD_SHARE of that route}. A destination whose
+    junctions can't be found is left out (with a note on stderr)."""
+    junctions, segments, _sbp, _pe = load_data(xlsx_path or DEFAULT_XLSX)
+    G = build_graph(junctions, segments)
+    canon = {}
+    for sg in segments:
+        canon[frozenset((sg['from_id'], sg['to_id']))] = sg['canonical']
+    out = []
+    for d in MAP_DESTINATIONS:
+        try:
+            ends = lambda chain: ([find_junction_by_name(junctions, d['start'])]
+                                  + [find_junction_by_name(junctions, n) for n in chain]
+                                  + [find_junction_by_name(junctions, d['to'])])
+            main, _ = build_main_route(G, ends(d.get('via', [])))
+            routes = [main] + [build_main_route(G, ends(chain))[0] for chain in d.get('alternatives', [])]
+        except SystemExit:
+            print(f"destination {d['label']}: route not found, left out", file=sys.stderr)
+            continue
+        main_pairs = {frozenset(e) for e in zip(main, main[1:])}
+        alt_pairs, overview = set(), set()
+        for path in routes:
+            pairs = [frozenset(e) for e in zip(path, path[1:])]
+            km = defaultdict(float)
+            for u, v in zip(path, path[1:]):
+                km[canon.get(frozenset((u, v)))] += G[u][v]['distance']
+            total = sum(km.values()) or 1
+            overview |= {pr for pr in pairs if km[canon.get(pr)] / total >= MAP_ROUTE_ROAD_SHARE
+                         and canon.get(pr) not in (None, 'LOKALE_WEG')}
+            if path is not main:
+                alt_pairs |= set(pairs) - main_pairs
+        out.append(dict(key=d['key'], label=d['label'], sym=d['sym'], default=d['default'],
+                        title=f"Route: {d['start']} → {d['label']}",
+                        main=main_pairs, alt=alt_pairs, overview=overview))
+    return out
 # one tab per route in holidays.html, after the map. from: start (default
 # DEFAULT_FROM - "from" can't be a keyword argument, so these use dict
 # literals instead of dict(...) wherever they override it); to: destination;
