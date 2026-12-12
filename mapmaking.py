@@ -68,6 +68,13 @@ BADGE_ZOOM_THRESHOLD = 4.5  # map: scale at which brand badges appear (names alr
 # map: scale at which each declutter tier of bridge/tunnel/fuel MARKERS
 # appears (tier 0 shows even at the minimum zoom); see assign_declutter_tiers()
 MARKER_TIER_ZOOM = [0.35, 0.7, 1.3, 2.2]
+# map: scale at which roads of Zoomniveau 1 and 2 (Segments sheet) appear;
+# Zoomniveau 0 (the main routes) is always shown. Below the first step the
+# main routes carry a few big overview road numbers instead of the
+# per-segment ones (see OVERVIEW_ROAD_FONT_PX)
+ROAD_ZOOM_LEVELS = [0.3, 0.6]
+OVERVIEW_ROAD_FONT_PX = 15         # overview road numbers: on-screen size at every zoom
+OVERVIEW_ROAD_CLEARANCE = 1800.0   # SVG units between two overview labels of the same road
 MAP_POI_FONT = 5.5        # map: point-of-interest name size
 MAP_POI_R = 6.0           # map: point-of-interest star radius
 MAP_ROAD_FONT = 10        # map: road-number label size (e.g. "A3")
@@ -671,6 +678,7 @@ def load_all(xlsx_path):
             'order': row[idx.get('OrderOnRoad')] or 0,
             'dist_km': row[idx.get('Distance (km)')],
             'hierarchy_override': row[idx.get('Hierarchy Override')] if 'Hierarchy Override' in idx else None,
+            'zoom': row[idx['Zoomniveau']] if 'Zoomniveau' in idx else None,
             'exit_from': parse_compass_direction(row[idx['Exit direction (From)']]) if 'Exit direction (From)' in idx else None,
             'exit_to': parse_compass_direction(row[idx['Exit direction (To)']]) if 'Exit direction (To)' in idx else None,
         })
@@ -689,6 +697,25 @@ def canonical_road_id(road):
 
 
 VALID_HIERARCHIES = {'Primary', 'Secondary', 'Connector', 'Local'}
+
+
+def segment_zoom_level(seg):
+    """Zoom stage at which a segment shows on the interactive map: its
+    'Zoomniveau' (0 = main route, always shown; 1 = other motorways;
+    2 = the rest) or, when empty, 1 for a motorway (A../S..) and 2 for
+    anything else."""
+    z = seg.get('zoom')
+    if z in (0, 1, 2):
+        return int(z)
+    base = (seg.get('road') or '').split('(')[0].split('/')[0].strip()
+    return 1 if base[:1] in 'AS' and base[1:2].isdigit() else 2
+
+
+def zoom_wrap(svg, level, extra=''):
+    """svg in a group that only shows from zoom stage `level` on (see
+    ROAD_ZOOM_LEVELS); level 0 needs no group unless `extra` classes."""
+    cls = ' '.join(c for c in ((f'zl{level}' if level else ''), extra) if c)
+    return f'<g class="{cls}">{svg}</g>' if cls and svg else svg
 
 
 def segment_hierarchy(seg, roads):
@@ -1222,6 +1249,58 @@ def assign_road_labels(segments, polylines, X, Y, clearance=MAP_ROAD_LABEL_CLEAR
         for (eid, sx, sy, ang, _km), tier in zip(candidates, tiers):
             if tier == 0:
                 chosen[eid] = (canon, sx, sy, ang)
+    return chosen
+
+
+OVERVIEW_REF_SCALE = 0.08     # overview labels never overlap down to this zoom (a phone's whole-map view)
+OVERVIEW_MIN_ROAD_KM = 40     # a main-route road shorter than this (a link like the A6 at Walldorf) gets no overview label
+
+
+def assign_overview_labels(segments, polylines, X, Y):
+    """The big overview road numbers on the main routes (Zoomniveau 0).
+    They keep the same on-screen size at every zoom, so in SVG units they
+    grow as the map zooms out: two labels must not overlap down to
+    OVERVIEW_REF_SCALE. Per road (longest first), its longest segments
+    first, a spot along the segment (middle first) is taken when it's
+    OVERVIEW_ROAD_CLEARANCE from the same road's labels and clear of every
+    label already placed. Short links between main roads get none.
+    Returns {edge_id: (label_text, x, y, angle_deg)}."""
+    groups = defaultdict(list)
+    for seg in segments:
+        poly = polylines.get(seg['edge_id'])
+        if poly and len(poly) >= 2 and not is_local_road(seg['road']):
+            groups[road_key(seg['road'])].append(seg)
+    road_km = {k: sum(sg.get('dist_km') or 0 for sg in v) for k, v in groups.items()}
+    f = OVERVIEW_ROAD_FONT_PX / OVERVIEW_REF_SCALE
+    boxes, chosen = [], {}
+    mine = defaultdict(list)
+    fracs = (0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9)
+
+    def place(canon, limit):
+        w, h = (1.1 + len(canon) * 0.62) * f + f * 0.4, 1.35 * f + f * 0.4
+        for seg in sorted(groups[canon], key=lambda sg: -(sg.get('dist_km') or 0)):
+            if len(mine[canon]) >= limit:
+                return
+            for frac in fracs:
+                (mx, my), ang = point_at_fraction_on_polyline(polylines[seg['edge_id']], frac)
+                sx, sy = X(mx), Y(my)
+                if any(math.hypot(sx - ox, sy - oy) < OVERVIEW_ROAD_CLEARANCE for ox, oy in mine[canon]):
+                    continue
+                box = (sx - w / 2, sy - h / 2, sx + w / 2, sy + h / 2)
+                if any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3] for b in boxes):
+                    continue
+                boxes.append(box)
+                mine[canon].append((sx, sy))
+                chosen[seg['edge_id']] = (canon, sx, sy, ang)
+                break
+
+    roads_kept = [k for k in groups if road_km[k] >= OVERVIEW_MIN_ROAD_KM]
+    # every road its first label, shortest first (fewest spots to choose
+    # from), then the long ones their repeats
+    for canon in sorted(roads_kept, key=lambda k: road_km[k]):
+        place(canon, 1)
+    for canon in sorted(roads_kept, key=lambda k: -road_km[k]):
+        place(canon, 99)
     return chosen
 
 
@@ -3019,6 +3098,15 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     polylines = resolve_road_crossings(segments, polylines, roads)
     polylines = split_carriageways(segments, polylines, junctions, points)
     road_labels = assign_road_labels(segments, polylines, X, Y)
+    # zoom stages: a segment's own, its points', and a junction's = that of
+    # its most visible road (it only hides while all its roads are hidden)
+    seg_zoom = {seg['edge_id']: segment_zoom_level(seg) for seg in segments}
+    junction_zoom = {}
+    for seg in segments:
+        for jid in (seg['from'], seg['to']):
+            junction_zoom[jid] = min(junction_zoom.get(jid, 2), seg_zoom[seg['edge_id']])
+    overview_labels = assign_overview_labels([sg for sg in segments if seg_zoom[sg['edge_id']] == 0],
+                                             polylines, X, Y)
 
     parts = [f'<svg width="{width:.0f}" height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}" '
              f'xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">',
@@ -3471,7 +3559,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         colour = road_colours.get(canon, '#888')
         text_colour = complementary_colour(colour)
         road_label_svg.append(
-            f'<g transform="translate({sx:.1f} {sy:.1f}) rotate({angle:.1f})">'
+            f'<g class="road-num{" zl2" if seg_zoom.get(eid) == 2 else ""}" '
+            f'transform="translate({sx:.1f} {sy:.1f}) rotate({angle:.1f})">'
             # a rounded frame like the distance tags: outlined in the road's
             # colour over a pale tint of it, opaque so the road line stops at it
             f'<rect x="{-rw/2:.1f}" y="{-rh/2:.1f}" width="{rw:.0f}" height="{rh:.1f}" rx="{rh/2:.1f}" '
@@ -3750,8 +3839,9 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 text_svg += map_icons.badge_row_svg(badge_entries, rot[2][0], rot[2][1])
         elif badge_entries:
             text_svg += map_icons.badge_row_svg(badge_entries, box[0], box[1] + name_h)
-        point_leader_svg.append(leader_svg)
-        point_label_svg.append(text_svg)
+        zl = seg_zoom.get(p.get('edge_id'), 0)
+        point_leader_svg.append(zoom_wrap(leader_svg, zl))
+        point_label_svg.append(zoom_wrap(text_svg, zl))
 
     # river names, in the local language, along the river beside its line:
     # longest stretches first, and a name only again once it is
@@ -3808,10 +3898,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         glow_w, opacity = (CORRIDOR_GLOW_WIDTH, 0.45) if kind == 'main' else (CORRIDOR_GLOW_WIDTH * 0.7, 0.3)
         n = CORRIDOR_GLOW_LAYERS
         layer_opacity = 1 - (1 - opacity) ** (1 / n)
-        for i in range(n):
-            parts.append(f'<path class="route-glow" d="{d}" stroke="{CORRIDOR_GLOW_COLOUR}" '
-                         f'stroke-width="{glow_w * (1 - i / n):.1f}" fill="none" stroke-linecap="round" '
-                         f'stroke-linejoin="round" opacity="{layer_opacity:.3f}"/>')
+        glow = ''.join(f'<path class="route-glow" d="{d}" stroke="{CORRIDOR_GLOW_COLOUR}" '
+                       f'stroke-width="{glow_w * (1 - i / n):.1f}" fill="none" stroke-linecap="round" '
+                       f'stroke-linejoin="round" opacity="{layer_opacity:.3f}"/>' for i in range(n))
+        parts.append(zoom_wrap(glow, seg_zoom.get(seg['edge_id'], 0)))
 
     # 4-7. roads, local -> connector -> secondary -> primary (so primary
     # draws on top), each with a white casing underneath for separation
@@ -3828,6 +3918,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             if not poly:
                 continue
             screen_poly = [(X(x), Y(y)) for x, y in poly]
+            zl = seg_zoom[seg['edge_id']]
+            n_parts, n_tags = len(parts), len(dist_tags)
             colour = LOCAL_ROAD_COLOUR if is_local_road(seg['road']) else road_colours.get(road_key(seg['road']), '#888')
             width_px = ROAD_WIDTH[hier]
             dash = ' stroke-dasharray="3,5"' if is_local_road(seg['road']) else ''
@@ -3923,6 +4015,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 midy = sum(y for x, y in screen_poly) / len(screen_poly)
                 parts.append(f'<text class="debug-label" x="{midx:.1f}" y="{midy:.1f}" '
                              f'font-size="7" fill="#1A6B3C" font-weight="bold">{seg["edge_id"]}</text>')
+            # everything of this segment shows from its zoom stage on
+            if zl:
+                parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), zl)]
+                dist_tags[n_tags:] = [zoom_wrap(''.join(dist_tags[n_tags:]), zl)]
 
     # road-number labels, on top of the road lines themselves
     parts.extend(road_label_svg)
@@ -3935,6 +4031,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     for jid, j in normal_junctions:
         x, y = pos[jid]
         sx, sy = X(x), Y(y)
+        n_parts = len(parts)
         parts.append(junction_circle_svg(sx, sy, j['jtype'], j['tier']))
         lx, ly, needs_leader, rot = junction_labels[jid]
         if needs_leader:
@@ -3944,6 +4041,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                          f'stroke="#999" stroke-width="0.6" stroke-dasharray="2,2"/>')
         tf = f' transform="rotate({rot[0]} {rot[1]:.1f} {rot[2]:.1f})"' if rot else ''
         parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}"{tf} font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
+        parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 0))]
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'BorderCrossing':
@@ -3953,6 +4051,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         (col_a, col_b), was_ambiguous = border_crossing_colours(jid, segments, road_colours)
         if was_ambiguous:
             ambiguous_crossings.append(jid)
+        n_parts = len(parts)
         parts.append(junction_circle_svg(sx, sy, 'BorderCrossing', j['tier'], (col_a, col_b)))
         lx, ly, needs_leader, rot = junction_labels[jid]
         if needs_leader:
@@ -3962,6 +4061,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                          f'stroke="#999" stroke-width="0.6" stroke-dasharray="2,2"/>')
         tf = f' transform="rotate({rot[0]} {rot[1]:.1f} {rot[2]:.1f})"' if rot else ''
         parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}"{tf} font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
+        parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 0))]
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'Tripoint':
@@ -3979,6 +4079,20 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     parts.extend(river_label_svg)
     parts.extend(point_leader_svg)
     parts.extend(point_label_svg)
+    # overview road numbers of the main routes, upright, only while zoomed
+    # out; the page's script scales each one (.ovs) to the same on-screen
+    # size at every zoom, so they stay readable on the whole-map view
+    f = OVERVIEW_ROAD_FONT_PX
+    for eid, (canon, sx, sy, _ang) in overview_labels.items():
+        colour = road_colours.get(canon, '#888')
+        rw, rh = f * 1.1 + len(canon) * f * 0.62, f * 1.35
+        parts.append(
+            f'<g class="overview-label" transform="translate({sx:.1f} {sy:.1f})"><g class="ovs">'
+            f'<rect x="{-rw/2:.1f}" y="{-rh/2:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="{rh/2:.1f}" fill="#FAFAF7"/>'
+            f'<rect x="{-rw/2:.1f}" y="{-rh/2:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="{rh/2:.1f}" '
+            f'fill="{colour}" fill-opacity="0.22" stroke="{colour}" stroke-width="{f * 0.12:.2f}"/>'
+            f'<text x="0" y="{f * 0.36:.1f}" text-anchor="middle" font-size="{f}" font-weight="700" '
+            f'fill="{complementary_colour(colour)}">{html_lib.escape(canon)}</text></g></g>')
 
     # export every segment's real endpoints + final schematic screen
     # polyline, so client-side JS can match a live GPS fix to the nearest
@@ -4183,6 +4297,7 @@ PRINT_FORCE_VISIBLE_CSS = (
     '.zoom-point-label, .brand-badge, .poi, .bridge-label,'
     ' .marker-tier-1, .marker-tier-2, .marker-tier-3, .marker-tier-4 { display: block; }'
     ' .bridge-length-label { display: block; }'
+    ' .overview-label { display: none; }'
     ' .debug-label, .dist-label { display: none; }'
     # junction-to-junction distances and the stretches between fuel stops
     # on paper, not the distances of bridges and tunnels
@@ -4342,6 +4457,11 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
   #stage.labels-visible.bridges-off .bridge-label {{ display:none; }}
   #stage.labels-visible.bridges-off .bridge-length-label {{ display:none; }}
   #stage.labels-visible.bridges-on .bridge-length-label {{ display:none; }}
+  /* roads by zoom stage (Zoomniveau): the main routes always, the rest
+     once zoomed in - see ROAD_ZOOM_LEVELS; the per-segment road numbers
+     replace the overview ones from the first stage on */
+  #stage:not(.z1) .zl1, #stage:not(.z2) .zl2, #stage:not(.z1) .road-num {{ display:none !important; }}
+  #stage.z1 .overview-label {{ display:none; }}
   .debug-label {{ display:none; }}
   #stage.debug-mode .debug-label {{ display:block; }}
   /* segment/point distances - own zoom-gated toggle, on by default */
@@ -4388,6 +4508,8 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
   const BADGE_ZOOM_THRESHOLD = {BADGE_ZOOM_THRESHOLD};  // scale at which brand badges appear
   const MARKER_TIER_ZOOM = {json.dumps(MARKER_TIER_ZOOM)};  // scale per declutter tier (see mapmaking.py)
   const MAP_MAX_ZOOM = {MAP_MAX_ZOOM};
+  const ROAD_ZOOM_LEVELS = {json.dumps(ROAD_ZOOM_LEVELS)};  // scale per road zoom stage (Zoomniveau)
+  const overviewLabels = stage.querySelectorAll('.ovs');
   let scale = 1, panX = 0, panY = 0;
   let minZoom = 0.15;        // lowered to the fit-everything scale by fitView()
   let userMoved = false;     // until the user zooms or pans, a resize re-fits
@@ -4408,6 +4530,11 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
     stage.classList.toggle('labels-visible', scale >= LABEL_ZOOM_THRESHOLD);
     stage.classList.toggle('badges-visible', scale >= BADGE_ZOOM_THRESHOLD);
     MARKER_TIER_ZOOM.forEach((z, i) => stage.classList.toggle('mt' + (i + 1), scale >= z));
+    ROAD_ZOOM_LEVELS.forEach((z, i) => stage.classList.toggle('z' + (i + 1), scale >= z));
+    if (scale < ROAD_ZOOM_LEVELS[0]) {{
+      const t = `scale(${{(1 / scale).toFixed(4)}})`;
+      overviewLabels.forEach(g => g.setAttribute('transform', t));
+    }}
   }}
 
   function apply() {{

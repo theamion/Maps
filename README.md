@@ -472,12 +472,41 @@ short consecutive segments doesn't repeat the label on each one:
 candidate label is more than `MAP_ROAD_LABEL_CLEARANCE` SVG units from
 another kept label of the *same* road, so a long continuous stretch gets one
 label every so often instead of one per segment, while a short stretch far
-from the rest still gets its own. The label sits on a pill tinted lightly
-with the road's own colour (`fill-opacity="0.22"`), but the text itself is
+from the rest still gets its own. The label sits on a rounded pill, centred on the line: outlined in the
+road's own colour and tinted lightly with it (`fill-opacity="0.22"`) over an
+opaque background, so the line stops at the pill. The text itself is
 drawn in `complementary_colour()` of that colour (hue rotated 180 degrees) -
 so the label always reads clearly against its pill regardless of how dark or
 light the road's colour is, instead of risking text that blends into the
 line it's labelling.
+
+### Zoom levels of roads (Kaart, interactive page only)
+
+Zoomed out, the interactive map shows only the main routes; the other roads
+appear as you zoom in. The `Zoomniveau` column in the Segments tab sets this
+per segment:
+
+| Zoomniveau | Shows | Currently |
+|---|---|---|
+| 0 | always | A2 (NL), A67, A61, A5, A3 (DE), A7, A8, S16, plus the links that join them (A46/A44 Wanlo–Jackerath, A6 Hockenheim–Walldorf) |
+| 1 | from `ROAD_ZOOM_LEVELS[0]` (scale 0.3) | the other motorways |
+| 2 | from `ROAD_ZOOM_LEVELS[1]` (scale 0.6) | B-, N- and local roads |
+
+An empty cell means 1 for a motorway (A../S..) and 2 for anything else.
+Everything of a segment follows its level: the line, its fuel stations,
+bridges and tunnels with their names, and its distance tags. A junction
+stays visible as long as one of its roads is visible.
+
+While zoomed out (below scale 0.3), the main routes carry big overview road
+numbers instead of the per-segment ones: upright, in the same pill style,
+and scaled by the page's script to `OVERVIEW_ROAD_FONT_PX` on screen at
+every zoom. `assign_overview_labels()` gives every main road one label
+(shortest road first, so a short road like the A67 isn't crowded out), then
+repeats on long roads every `OVERVIEW_ROAD_CLEARANCE` SVG units. Labels never
+overlap down to `OVERVIEW_REF_SCALE` (a phone's whole-map view), and a road
+with less than `OVERVIEW_MIN_ROAD_KM` of main route (a link) gets none. From
+scale 0.3 the per-segment road numbers take over. The print map and PDF show
+all roads and only the per-segment numbers.
 
 ### Legend (Kaart only)
 
@@ -710,7 +739,9 @@ Tuning constants are at the top of the script: `POINT_FONT`, `POINT_SUB_FONT`,
 in `mapmaking.py`, and `ICON_SIZE`, `FUEL_BRAND_COLOURS`, `FOOD_BRAND_COLOURS`,
 `FUEL_ICON_FILES`, `FOOD_ICON_FILES` in `map_icons.py`. For marker declutter:
 `MARKER_TIER_CLEARANCES`/`MARKER_TIER_ZOOM`. For road labels: `MAP_ROAD_FONT`,
-`MAP_ROAD_LABEL_CLEARANCE`.
+`MAP_ROAD_LABEL_CLEARANCE`. For road zoom levels: `ROAD_ZOOM_LEVELS`,
+`OVERVIEW_ROAD_FONT_PX`, `OVERVIEW_ROAD_CLEARANCE`, `OVERVIEW_REF_SCALE`,
+`OVERVIEW_MIN_ROAD_KM`.
 
 ## OpenStreetMap checks
 
@@ -829,7 +860,7 @@ python3 osm_segment_distances.py --apply
 |-------|----------|---------|
 | `Junctions` | ID, name, roads meeting here, country, lat/lon, layout region, `Geography lock`, `Max move`, tier, type | all scripts |
 | `Roads` | Road ID, number, hierarchy (Primary/Secondary/Connector/Local), layout parameters | mapmaking |
-| `Segments` | Road edges between junctions: `Edge ID`, `From ID`, `To ID`, `Road`, `Distance (km)`, optional `Exit direction (From)`/`Exit direction (To)` | mapmaking, segment check |
+| `Segments` | Road edges between junctions: `Edge ID`, `From ID`, `To ID`, `Road`, `Distance (km)`, optional `Exit direction (From)`/`Exit direction (To)`, `Zoomniveau` (0/1/2, see Zoom levels of roads) | mapmaking, segment check |
 | `Points` | Bridges, tunnels, fuel stations and rest areas placed along a segment (`Edge ID`, `PositionOnEdge`), incl. `Fuel brand`, `Food brand(s)` and `Side direction` | mapmaking, serways_brands |
 | `River Junctions`, `River Segments` | River network | mapmaking (Kaart) |
 | `Border Nodes`, `Border Segments` | Country borders | mapmaking (Kaart) |
