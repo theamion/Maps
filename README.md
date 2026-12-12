@@ -219,10 +219,10 @@ A switched-on destination's routes have a translucent golden glow behind
 their roads: main routes stronger, alternatives lighter. The print version
 has the glow of the destinations that are on by default.
 
-Zoomed out, a destination shows only the stretches of its routes that belong
-to a road making up at least `MAP_ROUTE_ROAD_SHARE` (15%) of that route's
-length, counted per route. For Vught → Berwang those are the A61, A8 and A7
-(the A2, A67 and A5 are each 5-6% and stay hidden), so the line has gaps.
+Zoomed out, a destination shows only the stretches of its routes where the
+route follows one road (not a local road) for at least `MAP_ROUTE_MIN_RUN_KM`
+(30 km) without a break. For Vught → Berwang that includes the A2, A67, A61,
+A5, A8 and A7; short links between them stay hidden, so the line has gaps.
 See also Zoom levels of roads below.
 
 Between two bridges close together on the same road (a river that crosses
@@ -516,7 +516,7 @@ While zoomed out (below scale 0.3), the visible stretches carry big overview
 road numbers instead of the per-segment ones: upright, in the same pill
 style, and scaled by the page's script to `OVERVIEW_ROAD_FONT_PX` on screen
 at every zoom. `assign_overview_labels()` gives every road one label
-(shortest road first, so a short road isn't crowded out), repeats on long
+(longest road first: where two would overlap, the longer road wins), repeats on long
 roads every `OVERVIEW_ROAD_CLEARANCE` SVG units, and gives a destination its
 own label for a road whose other labels lie on another destination's
 stretch. Labels never overlap down to `OVERVIEW_REF_SCALE` (a phone's
@@ -757,7 +757,7 @@ in `mapmaking.py`, and `ICON_SIZE`, `FUEL_BRAND_COLOURS`, `FOOD_BRAND_COLOURS`,
 `MARKER_TIER_CLEARANCES`/`MARKER_TIER_ZOOM`. For road labels: `MAP_ROAD_FONT`,
 `MAP_ROAD_LABEL_CLEARANCE`. For road zoom levels: `ROAD_ZOOM_LEVELS`,
 `OVERVIEW_ROAD_FONT_PX`, `OVERVIEW_ROAD_CLEARANCE`, `OVERVIEW_REF_SCALE`. For
-destinations: `MAP_DESTINATIONS`, `MAP_ROUTE_ROAD_SHARE`.
+destinations: `MAP_DESTINATIONS`, `MAP_ROUTE_MIN_RUN_KM`.
 
 ## OpenStreetMap checks
 

@@ -1262,8 +1262,8 @@ def assign_overview_labels(segments, seg_ov, polylines, X, Y):
     (seg_ov: edge id -> destination keys that show it zoomed out). They
     keep the same on-screen size at every zoom, so in SVG units they grow
     as the map zooms out: two labels must not overlap down to
-    OVERVIEW_REF_SCALE. Every road first gets one label (shortest road
-    first, so a short one isn't crowded out), long roads then a repeat
+    OVERVIEW_REF_SCALE. Every road first gets one label (longest road
+    first: where two would overlap, the longer road wins), long roads then a repeat
     every OVERVIEW_ROAD_CLEARANCE, and finally every destination that has
     a road without a label of its own gets one on its stretch. A spot is a
     point along a segment (middle first) clear of every label placed.
@@ -1301,7 +1301,7 @@ def assign_overview_labels(segments, seg_ov, polylines, X, Y):
                 placed += 1
                 break
 
-    for canon in sorted(groups, key=lambda k: road_km[k]):
+    for canon in sorted(groups, key=lambda k: -road_km[k]):
         place(canon, 1)
     for canon in sorted(groups, key=lambda k: -road_km[k]):
         place(canon, 99)
@@ -4830,10 +4830,10 @@ DEFAULT_BRANCHES = [
 # when the page opens). A destination's routes are its main route (the
 # shortest one through `via` in order) and one per chain in `alternatives`
 # (the shortest route from start through that chain to the destination).
-# Zoomed out, the map shows only the stretches of a switched-on route that
-# belong to a road making up at least MAP_ROUTE_ROAD_SHARE of that route's
-# length, with a big overview road number; its routes also glow.
-MAP_ROUTE_ROAD_SHARE = 0.15
+# Zoomed out, the map shows only the stretches of a switched-on route where
+# it follows one road (not a local road) for at least MAP_ROUTE_MIN_RUN_KM
+# without a break, with a big overview road number; its routes also glow.
+MAP_ROUTE_MIN_RUN_KM = 30.0
 _ALT_A6_A7 = ["Walldorf", "Weinsberg", "Feuchtwangen/Crailsheim"]            # A6/A7
 _ALT_A81 = ["Weinsberg", "Leonberg"]                                          # A6/A81/A8
 _ALT_A3_A7 = ["Kerpen", "Köln-West", "Frankfurter Kreuz", "Biebelried",
@@ -4857,8 +4857,8 @@ CORRIDOR_GLOW_LAYERS = 6
 def destination_routes(xlsx_path=None):
     """Per MAP_DESTINATIONS entry: {'key', 'label', 'sym', 'default',
     'main': junction pairs of its main route, 'alt': pairs of its
-    alternatives, 'overview': pairs on one of its routes whose road makes up
-    at least MAP_ROUTE_ROAD_SHARE of that route}. A destination whose
+    alternatives, 'overview': pairs on one of its routes that lie in a run of
+    at least MAP_ROUTE_MIN_RUN_KM along one road}. A destination whose
     junctions can't be found is left out (with a note on stderr)."""
     junctions, segments, _sbp, _pe = load_data(xlsx_path or DEFAULT_XLSX)
     G = build_graph(junctions, segments)
@@ -4880,12 +4880,17 @@ def destination_routes(xlsx_path=None):
         alt_pairs, overview = set(), set()
         for path in routes:
             pairs = [frozenset(e) for e in zip(path, path[1:])]
-            km = defaultdict(float)
-            for u, v in zip(path, path[1:]):
-                km[canon.get(frozenset((u, v)))] += G[u][v]['distance']
-            total = sum(km.values()) or 1
-            overview |= {pr for pr in pairs if km[canon.get(pr)] / total >= MAP_ROUTE_ROAD_SHARE
-                         and canon.get(pr) not in (None, 'LOKALE_WEG')}
+            # runs of consecutive pairs on the same road
+            run, run_km = [], 0.0
+            for i, pr in enumerate(pairs + [None]):
+                road = canon.get(pr) if pr is not None else None
+                if run and (pr is None or road != canon.get(run[0])):
+                    if run_km >= MAP_ROUTE_MIN_RUN_KM and canon.get(run[0]) is not None and not is_local_road(canon[run[0]]):
+                        overview |= set(run)
+                    run, run_km = [], 0.0
+                if pr is not None:
+                    run.append(pr)
+                    run_km += G[path[i]][path[i + 1]]['distance']
             if path is not main:
                 alt_pairs |= set(pairs) - main_pairs
         out.append(dict(key=d['key'], label=d['label'], sym=d['sym'], default=d['default'],
