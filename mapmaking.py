@@ -1263,10 +1263,11 @@ def assign_overview_labels(segments, seg_ov, polylines, X, Y):
     keep the same on-screen size at every zoom, so in SVG units they grow
     as the map zooms out: two labels must not overlap down to
     OVERVIEW_REF_SCALE. Every road first gets one label (longest road
-    first: where two would overlap, the longer road wins), long roads then a repeat
-    every OVERVIEW_ROAD_CLEARANCE, and finally every destination that has
-    a road without a label of its own gets one on its stretch. A spot is a
-    point along a segment (middle first) clear of every label placed.
+    first), long roads then a repeat every OVERVIEW_ROAD_CLEARANCE, and
+    finally every destination that has a road without a label of its own
+    gets one on its stretch. A label sits in the middle of the road's
+    longest segment (a repeat: of a further segment); where it would
+    overlap a label placed earlier it is left out, not moved elsewhere.
     Returns {edge_id: (label_text, x, y, angle_deg, destination keys)}."""
     groups = defaultdict(list)
     for seg in segments:
@@ -1277,7 +1278,6 @@ def assign_overview_labels(segments, seg_ov, polylines, X, Y):
     f = OVERVIEW_ROAD_FONT_PX / OVERVIEW_REF_SCALE
     boxes, chosen = [], {}
     mine = defaultdict(list)
-    fracs = (0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9)
 
     def place(canon, limit, only=None):
         w, h = (1.1 + len(canon) * 0.62) * f + f * 0.4, 1.35 * f + f * 0.4
@@ -1287,25 +1287,25 @@ def assign_overview_labels(segments, seg_ov, polylines, X, Y):
                 return
             if only and only not in seg_ov[seg['edge_id']]:
                 continue
-            for frac in fracs:
-                (mx, my), ang = point_at_fraction_on_polyline(polylines[seg['edge_id']], frac)
-                sx, sy = X(mx), Y(my)
-                if any(math.hypot(sx - ox, sy - oy) < OVERVIEW_ROAD_CLEARANCE for ox, oy in mine[canon]):
-                    continue
-                box = (sx - w / 2, sy - h / 2, sx + w / 2, sy + h / 2)
-                if any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3] for b in boxes):
-                    continue
-                boxes.append(box)
-                mine[canon].append((sx, sy))
-                chosen[seg['edge_id']] = (canon, sx, sy, ang, set(seg_ov[seg['edge_id']]))
-                placed += 1
-                break
+            (mx, my), ang = point_at_fraction_on_polyline(polylines[seg['edge_id']], 0.5)
+            sx, sy = X(mx), Y(my)
+            if any(math.hypot(sx - ox, sy - oy) < OVERVIEW_ROAD_CLEARANCE for ox, oy in mine[canon]):
+                continue  # too close to this road's own label: try a further segment
+            box = (sx - w / 2, sy - h / 2, sx + w / 2, sy + h / 2)
+            if any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3] for b in boxes):
+                if limit == 1:
+                    return  # no room at its spot: no label, rather than one squeezed in elsewhere
+                continue
+            boxes.append(box)
+            mine[canon].append((sx, sy))
+            chosen[seg['edge_id']] = (canon, sx, sy, ang, set(seg_ov[seg['edge_id']]))
+            placed += 1
 
     for canon in sorted(groups, key=lambda k: -road_km[k]):
         place(canon, 1)
-    for canon in sorted(groups, key=lambda k: -road_km[k]):
+    for canon in sorted((k for k in groups if mine[k]), key=lambda k: -road_km[k]):
         place(canon, 99)
-    for canon in groups:
+    for canon in [k for k in groups if mine[k]]:  # a road that lost its spot stays without
         keys = set().union(*(seg_ov[sg['edge_id']] for sg in groups[canon]))
         for key in sorted(keys):
             if not any(c == canon and key in ks for c, _x, _y, _a, ks in chosen.values()):

@@ -516,10 +516,11 @@ While zoomed out (below scale 0.3), the visible stretches carry big overview
 road numbers instead of the per-segment ones: upright, in the same pill
 style, and scaled by the page's script to `OVERVIEW_ROAD_FONT_PX` on screen
 at every zoom. `assign_overview_labels()` gives every road one label
-(longest road first: where two would overlap, the longer road wins), repeats on long
-roads every `OVERVIEW_ROAD_CLEARANCE` SVG units, and gives a destination its
-own label for a road whose other labels lie on another destination's
-stretch. Labels never overlap down to `OVERVIEW_REF_SCALE` (a phone's
+(longest road first), repeats on long roads every `OVERVIEW_ROAD_CLEARANCE`
+SVG units, and gives a destination its own label for a road whose other
+labels lie on another destination's stretch. A label sits in the middle of a
+segment; where it would overlap a label placed earlier it is simply left out
+(the longer road wins), so a road can have no overview label at all. Labels never overlap down to `OVERVIEW_REF_SCALE` (a phone's
 whole-map view); each one shows only while one of its destinations is on.
 From scale 0.3 the per-segment road numbers take over. The print map and PDF
 show all roads and only the per-segment numbers.
