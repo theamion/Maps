@@ -1512,6 +1512,8 @@ def load_points_v2(wb, junctions):
             'ele_m': (int(re.search(r'hoogte:\s*(\d+)\s*m', str(notes)).group(1))
                       if (row[idx.get('Category')] or '').lower() == 'pas'
                       and re.search(r'hoogte:\s*(\d+)\s*m', str(notes or '')) else None),
+            # a pass whose Notes say "zomerpas" is closed in winter
+            'summer_only': 'zomerpas' in str(notes or '').lower(),
             'lat': row[idx.get('Latitude')], 'lon': row[idx.get('Longitude')],
             'from_start_km': (row[idx['OSM DistanceFromStart (km)']]
                               if 'OSM DistanceFromStart (km)' in idx else None),
@@ -3823,8 +3825,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         elif cat == 'pas':
             group_class = 'zoom-point-label'
             lines = [(display_name, POINT_FONT, RIDGE_LABEL_COLOUR, '')]
-            if p.get('ele_m'):
-                lines.append((f"{p['ele_m']} m", POINT_SUB_FONT, RIDGE_LABEL_COLOUR, ''))
+            sub = ' · '.join(([f"{p['ele_m']} m"] if p.get('ele_m') else [])
+                             + (['alleen zomer'] if p.get('summer_only') else []))
+            if sub:
+                lines.append((sub, POINT_SUB_FONT, RIDGE_LABEL_COLOUR, ''))
         elif cat in BAR_CATEGORIES:
             group_class = 'zoom-point-label bridge-label'
             if p.get('length_m'):
@@ -4843,7 +4847,9 @@ MAP_DESTINATIONS = [
          alternatives=[_ALT_A6_A7, _ALT_A81, _ALT_A3_A7]),
     dict(key='serfaus', label='Serfaus', sym='Se', start='Vught', to='Serfaus', via=['Lindau'], default=True,
          alternatives=[_ALT_A81, _ALT_A3_A7, ["Memmingen", "Grenztunnel Füssen", "Fernpass", "Zams-Landeck Ost"]]),
-    dict(key='valgardena', label='Val Gardena', sym='VG', start='Vught', to='St. Ulrich', default=False),
+    dict(key='valgardena', label='Val Gardena', sym='VG', start='Vught', to='St. Ulrich', default=False,
+         alternatives=[["Reschenpass", "Meran", "Bozen Süd"],                          # Reschenpass, all year
+                       ["Haiming-Ötztal", "Timmelsjoch", "Meran", "Bozen Süd"]]),     # Timmelsjoch, summer only
     dict(key='bentheim', label='Bad Bentheim', sym='BB', start='Vught', to='Bad Bentheim', default=False),
     dict(key='soetehaert', label='Soete Haert', sym='SH', start='Vught', to='Soete Haert', default=False),
     dict(key='wirfttal', label='Wirfttal', sym='Wi', start='Vught', to='Wirfttal', default=False),

@@ -213,7 +213,11 @@ chain to the destination. Berwang's alternatives are A6/A7 (Walldorf →
 Weinsberg → Feuchtwangen/Crailsheim), A6/A81/A8 (Weinsberg → Leonberg) and
 the northern A4/A3/A7 (Kerpen → Frankfurter Kreuz → Biebelried →
 Feuchtwangen/Crailsheim → Ulm). Serfaus has the A81 and A3/A7 ones plus the
-way over Füssen and the Fernpass.
+way over Füssen and the Fernpass. Val Gardena's main route goes over the
+Brenner (A13/A22); its alternatives go over the Reschenpass (Landeck → B180 →
+Vinschgau → Meran → MeBo → Bozen → A22, open all year) and over the
+Timmelsjoch (A12 exit Haiming-Ötztal → B186 → Passeiertal → Meran, a summer
+pass).
 
 A switched-on destination's routes have a translucent golden glow behind
 their roads: main routes stronger, alternatives lighter. The print version
@@ -277,6 +281,8 @@ The build prints every river stretch that still breaks one of these rules.
 
 A mountain pass is a point with Category `pas` and its elevation in Notes
 (`hoogte: 1216m`), drawn as `)(` across the road with its name and elevation.
+A pass whose Notes contain `zomerpas` (the Timmelsjoch) is closed in winter
+and gets "alleen zomer" after its elevation.
 
 Mountain ridges separate valleys, and a road can only get across one at a known
 pass or tunnel. A ridge is a chain like a river: the **Ridge Nodes** tab
