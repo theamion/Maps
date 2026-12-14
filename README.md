@@ -149,6 +149,7 @@ seconds per route tab.
 | `--print-paper` | `A1` | Paper size of the print version: `4A0`, `2A0`, `A0`, `A1`, `A2` or `A3` |
 | `--print-orientation` | `landscape` | `landscape` or `portrait` |
 | `--print-canvas-scale` | `1.41` | How much more spread out the map is in the print version, with text and markers at the same size (see "Print version") |
+| `--skip-destination KEY[,KEY]` | none: the whole map | Leave these `MAP_DESTINATIONS` out of everything (Kaart, print version): their toggle and every road, junction, river, bridge, fuel station and city that only exists for them (see "Destinations only in the full map"). Can be repeated. The pre-commit hook always builds the whole map |
 | **Route tab** | | |
 | `--from` / `--to` | `Vught` / `ROUTE_TABS` | Start and end junction names |
 | `--via` | none | Comma-separated junctions the main route must pass, in order |
@@ -205,7 +206,7 @@ same name again only `RIVER_LABEL_REPEAT` further on.
 
 `MAP_DESTINATIONS` in `mapmaking.py` lists the destinations: Berwang and
 Serfaus (on when the page opens), and Val Gardena, Bad Bentheim, Soete Haert,
-Wirfttal and Coffee Ride (off). Each is a toggle in Weergave (and in the
+Wirfttal, Coffee Ride, le Voconce and Alpe d'Huez (off). Each is a toggle in Weergave (and in the
 map's own button panel). A destination's routes are its main route (the
 shortest one from Vught, through `via` in order: Serfaus via Lindau) and one
 route per chain in `alternatives`: the shortest route from Vught through that
@@ -218,6 +219,30 @@ Brenner (A13/A22); its alternatives go over the Reschenpass (Landeck → B180 �
 Vinschgau → Meran → MeBo → Bozen → A22, open all year) and over the
 Timmelsjoch (A12 exit Haiming-Ötztal → B186 → Passeiertal → Meran, a summer
 pass).
+
+The two French destinations go through Luxembourg and Metz, then the A31
+(Nancy, Langres, Dijon, Beaune) and the A6 (Mâcon) to Anse, where the A46
+takes through traffic east around Lyon. Le Voconce (Camping le Voconce in
+Crestet, Vaucluse, near Vaison-la-Romaine) continues on the A46 to the A7
+at Ternay, along the A7 to exit 19 Bollène, then on D roads (D94/D975) to
+the campsite. Its alternative goes through Lyon itself (A6/M6, the
+Fourvière tunnel, M7). Alpe d'Huez takes the A432, A43 and A48 to Grenoble,
+the A480, the N85/D1091 through the Romanche valley and the D211 with its 21
+hairpins. Its alternative leaves the A31 at Dijon for the A39, A40 and A42
+(Bourg-en-Bresse, Pont-d'Ain).
+
+#### Destinations only in the full map
+
+Everything that exists only for some destinations has their keys in the
+`Alleen voor bestemming` column (comma-separated) of Segments, Junctions,
+Rivers, River Junctions, Points of Interest, City Labels and Border Nodes:
+the French roads have `voconce`, `alpedhuez` or both. `--skip-destination
+voconce,alpedhuez` builds the map without them: it works on a copy of the
+workbook without the rows whose column lists only skipped keys, and without
+what depends on them (junctions no remaining segment reaches, Points on a
+dropped segment, river, border and ridge segments with a dropped end,
+NaturalRegions rows of a dropped junction). Rows with an empty column are
+always kept. Without the option, the whole map is built.
 
 A switched-on destination's routes have a translucent golden glow behind
 their roads: main routes stronger, alternatives lighter. The print version
@@ -261,7 +286,17 @@ Nieuwe Waterweg, which reaches the sea at Hoek van Holland. The Bergsche Maas
 becomes the Amer; in the Biesbosch it meets the Nieuwe Merwede and becomes the
 Hollandsch Diep, which becomes the Haringvliet at Hellegat and reaches the sea
 at the Haringvlietdam. A river's mouth is a River Junction of Type `mouth`
-(one River Segment).
+(one River Segment); so is a River Junction of Type `end`, where a river
+starts or stops on the map without a mouth.
+
+In France the Moselle continues upstream from Metz through its bridges at
+Dieulouard and Toul (A31). The Saône runs from Gray through the A39 bridge at
+Auxonne, east of the A6, under the A46 at Quincieux and through Lyon
+(Perrache, La Mulatière) to its confluence with the Rhône. The Rhône comes
+from Loyettes under the A432 (Miribel-Jonage) and the A46 (Neyron), takes in
+the Saône, crosses under the A7 at Pierre-Bénite and runs west of the A7 to
+Mornas near Bollène, taking in the Isère, which comes from Grenoble under the
+A480 and the A7.
 
 A border crossing can be a bridge itself, the way the Grenztunnel Füssen is a
 tunnel: a `BorderCrossing` junction may be a node in `River Segments` (the Inn
@@ -889,4 +924,5 @@ python3 osm_segment_distances.py --apply
 | `Border Nodes`, `Border Segments` | Country borders | mapmaking (Kaart) |
 | `NaturalRegions` | `Region name` + `Junction name`, one row per member junction | mapmaking (Kaart) |
 | `Rivers`, `Points of Interest` | Reference data | none |
+| `Alleen voor bestemming` column | `MAP_DESTINATIONS` keys a row only exists for (Segments, Junctions, Rivers, River Junctions, Points of Interest, City Labels, Border Nodes) | mapmaking `--skip-destination` |
 | `Map Model Notes` | Explains the fields | none |

@@ -4854,7 +4854,15 @@ MAP_DESTINATIONS = [
     dict(key='soetehaert', label='Soete Haert', sym='SH', start='Vught', to='Soete Haert', default=False),
     dict(key='wirfttal', label='Wirfttal', sym='Wi', start='Vught', to='Wirfttal', default=False),
     dict(key='coffeeride', label='Coffee Ride', sym='CR', start='Vught', to='Coffee Ride', default=False),
+    # France: only built in full (--skip-destination voconce,alpedhuez leaves them out entirely)
+    dict(key='voconce', label='le Voconce', sym='LV', start='Vught', to='le Voconce', default=False,
+         via=['Metz-Nord', 'Les Échets', 'Ternay'],      # A46 east of Lyon: the signposted through route
+         alternatives=[["Metz-Nord", "Lyon-Perrache"]]),  # through Lyon (Fourvière tunnel), a little shorter
+    dict(key='alpedhuez', label="Alpe d'Huez", sym='AH', start='Vught', to="Alpe d'Huez", default=False,
+         via=['Metz-Nord', 'Les Échets'],                                               # A6, A46, A432
+         alternatives=[["Metz-Nord", "Dijon (A31", "Bourg-en-Bresse", "Pont-d'Ain"]]),  # A39/A40/A42
 ]
+SKIPPED_DESTINATIONS = set()   # --skip-destination: keys left out of the build
 CORRIDOR_GLOW_COLOUR = "#FFC83D"
 CORRIDOR_GLOW_WIDTH = 30.0
 CORRIDOR_GLOW_LAYERS = 6
@@ -4873,6 +4881,8 @@ def destination_routes(xlsx_path=None):
         canon[frozenset((sg['from_id'], sg['to_id']))] = sg['canonical']
     out = []
     for d in MAP_DESTINATIONS:
+        if d['key'] in SKIPPED_DESTINATIONS:
+            continue
         try:
             ends = lambda chain: ([find_junction_by_name(junctions, d['start'])]
                                   + [find_junction_by_name(junctions, n) for n in chain]
@@ -6772,6 +6782,80 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
 '''
 
 
+DEST_ONLY_COLUMN = 'Alleen voor bestemming'
+
+
+def workbook_without_destinations(xlsx_path, keys):
+    """A copy of the workbook (in a temp file; its path is returned) without
+    everything that only exists for the MAP_DESTINATIONS keys in `keys`
+    (--skip-destination): rows whose DEST_ONLY_COLUMN lists only skipped keys
+    (in Segments, Junctions, Rivers, River Junctions, Points of Interest,
+    City Labels and Border Nodes), plus what hangs on them - junctions no
+    longer on any segment, Points on a dropped segment, river and border
+    segments with a dropped end, ridge segments with a dropped pass and
+    natural-region rows of a dropped junction."""
+    import tempfile
+    keys = set(keys)
+    wb = load_workbook(xlsx_path)
+
+    def rows(name):
+        ws = wb[name]
+        return ws, [c.value for c in ws[1]]
+
+    def only_skipped(row, head):
+        if DEST_ONLY_COLUMN not in head:
+            return False
+        v = row[head.index(DEST_ONLY_COLUMN)].value
+        ks = {k.strip() for k in str(v or '').split(',') if k.strip()}
+        return bool(ks) and ks <= keys
+
+    def drop(name, pred):
+        """delete the rows of sheet `name` for which pred(row, head) holds;
+        returns the first-column values of the deleted rows"""
+        if name not in wb.sheetnames:
+            return set()
+        ws, head = rows(name)
+        gone = [r for r in range(ws.max_row, 1, -1) if ws.cell(r, 1).value is not None
+                and pred(ws[r], head)]
+        ids = {ws.cell(r, 1).value for r in gone}
+        for r in gone:
+            ws.delete_rows(r)
+        return ids
+
+    val = lambda row, head, col: row[head.index(col)].value if col in head else None
+    ws, head = rows('Segments')
+    ends = lambda rs: {val(r, head, c) for r in rs for c in ('From ID', 'To ID')}
+    dropped_ends = ends(r for r in ws.iter_rows(min_row=2) if only_skipped(r, head))
+    seg_gone = drop('Segments', only_skipped)
+    still_used = ends(ws.iter_rows(min_row=2))
+    ws_j, hj = rows('Junctions')
+    j_names = {r[0].value: val(r, hj, 'Junction name') for r in ws_j.iter_rows(min_row=2)}
+    # a junction goes when it is flagged, or when no remaining segment reaches
+    # it any more while a dropped one did (unconnected test junctions stay)
+    j_gone = drop('Junctions', lambda r, h: only_skipped(r, h)
+                  or (r[0].value in dropped_ends and r[0].value not in still_used))
+    p_gone = drop('Points', lambda r, h: val(r, h, 'Edge ID') in seg_gone)
+    rj_gone = drop('River Junctions', only_skipped)
+    drop('Rivers', only_skipped)
+    river_gone_ends = p_gone | rj_gone
+    drop('River Segments', lambda r, h: val(r, h, 'From ID') in river_gone_ends
+         or val(r, h, 'To ID') in river_gone_ends)
+    drop('Points of Interest', lambda r, h: only_skipped(r, h) or val(r, h, 'Segment') in seg_gone)
+    drop('City Labels', only_skipped)
+    bn_gone = drop('Border Nodes', lambda r, h: only_skipped(r, h) or val(r, h, 'LinkedJunctionID') in j_gone)
+    drop('Border Segments', lambda r, h: val(r, h, 'FromBorderNodeID') in bn_gone
+         or val(r, h, 'ToBorderNodeID') in bn_gone)
+    drop('Ridge Segments', lambda r, h: val(r, h, 'From ID') in p_gone or val(r, h, 'To ID') in p_gone)
+    gone_names = {j_names.get(j) for j in j_gone}
+    drop('NaturalRegions', lambda r, h: val(r, h, 'Junction name') in gone_names)
+    fd, path = tempfile.mkstemp(suffix='.xlsx', prefix='holidays-')
+    os.close(fd)
+    wb.save(path)
+    import atexit
+    atexit.register(os.remove, path)
+    return path
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--xlsx', default=DEFAULT_XLSX, help='input workbook')
@@ -6803,6 +6887,11 @@ def main():
                          f'it with a sheet that is as much larger)')
     mg.add_argument('--print-orientation', choices=['portrait', 'landscape'], default='landscape',
                     help='sheet orientation for --print-svg/--print-pdf (default landscape)')
+    mg.add_argument('--skip-destination', action='append', default=[], metavar='KEY[,KEY]',
+                    help='leave these MAP_DESTINATIONS out of everything: their toggle, and every road, '
+                         'junction, river, bridge, fuel station and city that only exists for them (rows '
+                         f'whose "{DEST_ONLY_COLUMN}" column lists only skipped keys), e.g. '
+                         '--skip-destination voconce,alpedhuez; by default the whole map is built')
 
     rg = ap.add_argument_group('route tabs',
                                'without --to/--via/--branch/--route-title every route in ROUTE_TABS gets a tab; '
@@ -6830,6 +6919,14 @@ def main():
                     help='also write each route in ROUTE_SVGS as a standalone SVG (route-<from>-<to>.svg) '
                          'into this folder')
     args = ap.parse_args()
+    skip = {k.strip() for v in args.skip_destination for k in v.split(',') if k.strip()}
+    if skip:
+        unknown = skip - {d['key'] for d in MAP_DESTINATIONS}
+        if unknown:
+            ap.error(f"--skip-destination: unknown key(s) {', '.join(sorted(unknown))}; "
+                     f"known: {', '.join(d['key'] for d in MAP_DESTINATIONS)}")
+        SKIPPED_DESTINATIONS.update(skip)
+        args.xlsx = workbook_without_destinations(args.xlsx, skip)
 
     tube_style = set()
     if not args.no_tube_primary:

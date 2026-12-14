@@ -84,7 +84,8 @@ def check_river_segments(wb, points_by_id, river_junction_ids, errors):
 def check_river_junction_degree(wb, warnings):
     """A confluence or split is where >=3 river stretches meet (two in, one
     out, or the reverse); anything else (border crossing, name-change,
-    waypoint) is just one river passing through, so needs only 2. Fewer
+    waypoint) is just one river passing through, so needs only 2; a mouth
+    or an end (where a river leaves the map) needs only 1. Fewer
     than that means some stretch that should reach this junction doesn't -
     exactly the RJ007/RJ008 gaps found by hand this session (a tributary's
     own inflow existed, but nothing carried the main river through)."""
@@ -99,7 +100,7 @@ def check_river_junction_degree(wb, warnings):
         if not rid:
             continue
         rtype = (row[rjidx["Type"]] or "").lower()
-        expected = 3 if rtype in ("confluence", "split") else 1 if rtype == "mouth" else 2
+        expected = 3 if rtype in ("confluence", "split") else 1 if rtype in ("mouth", "end") else 2
         d = degree.get(rid, 0)
         if d < expected:
             warnings.append(f"[River Junctions] {rid} \"{row[rjidx['Name']]}\" (type {rtype or '?'}) "
