@@ -59,6 +59,11 @@ JUNCTION_LABEL_FONT = 9   # map: junction name size
 PRINT_TEXT_SCALE = 1.9    # print version: every map text and brand badge this much larger
                           # (on screen you zoom in; on paper the text itself must be readable).
                           # On 2A0 portrait this gives ~2.2 mm point names and ~4.4 mm junction names.
+# ODbL attribution: the map's data (junctions, fuel stations, bridges, distances)
+# come from OpenStreetMap, the distances partly via the OSRM routing engine.
+# Shown small in the bottom-right corner of the page, the print map and every route SVG.
+OSM_CREDIT_TEXT = '© OpenStreetMap-bijdragers · afstanden: OSRM'
+OSM_CREDIT_URL = 'https://www.openstreetmap.org/copyright'
 PRINT_LEGEND_SCALE = 2.0  # print version: the legend this much larger than on screen (SVG units)
 PRINT_CANVAS_SCALE = 1.41  # print version: the map's geometry this much more spread out (CANVAS_SCALE), while
                            # text, markers and line widths keep their size - more room to place every label.
@@ -4518,6 +4523,9 @@ def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
 
     svg_open, _, rest = core['svg'].partition('\n')
     rest = split_text_halos(rest)
+    # the OSM attribution, about 3 mm high on paper, in the bottom-right corner
+    units_per_mm = min(width / pw_mm, height / ph_mm)
+    credit_svg = osm_credit_svg(width - pad, height - pad, 3.0 * units_per_mm)
     # darker greys for paper: what reads fine on a bright screen is too
     # faint in print
     for screen, paper in (('#4A4A47', '#262624'), ('#7A7A76', '#55554F'), ('#6B6B67', '#4A4A46')):
@@ -4528,7 +4536,7 @@ def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
         f'<style>{PRINT_FORCE_VISIBLE_CSS}</style>\n'
         # the legend over the map, in its emptiest corner: just before the
         # drawing's own closing tag
-        + rest.rstrip()[:-len('</svg>')] + f'{legend_svg}\n</svg>\n'
+        + rest.rstrip()[:-len('</svg>')] + f'{legend_svg}\n{credit_svg}\n</svg>\n'
     )
     return print_svg, core['stats']
 
@@ -4936,6 +4944,8 @@ MAP_DESTINATIONS = [
     dict(key='valgardena', label='Val Gardena', sym='VG', start='Vught', to='St. Ulrich', default=False,
          alternatives=[["Reschenpass", "Meran", "Bozen Süd"],                          # Reschenpass, all year
                        ["Haiming-Ötztal", "Timmelsjoch", "Meran", "Bozen Süd"]]),     # Timmelsjoch, summer only
+    # Alps, so also on the standard print map: A12 to Haiming-Ötztal and up the B186 to Längenfeld
+    dict(key='oetztal', label='Camping Ötztal', sym='Öt', start='Vught', to='Camping Ötztal', default=False),
     dict(key='bentheim', label='Bad Bentheim', sym='BB', start='Vught', to='Bad Bentheim', default=False),
     dict(key='soetehaert', label='Soete Haert', sym='SH', start='Vught', to='Soete Haert', default=False),
     dict(key='wirfttal', label='Wirfttal', sym='Wi', start='Vught', to='Wirfttal', default=False),
@@ -4954,10 +4964,21 @@ MAP_DESTINATIONS = [
     dict(key='rastignac', label='Rastignac', sym='Ra', start='Vught', to='Château de Rastignac', default=False),
     dict(key='couderc', label='le Couderc', sym='LC', start='Vught', to='le Couderc', default=False),
     dict(key='eglantiere', label="L'Eglantière", sym='LE', start='Vught', to="L'Eglantière", default=False),
-    # Italy: over the Gotthard (A2), or through the Fréjus tunnel (A43/A32) about as far
+    dict(key='lectoure', label='Lac des Trois Vallées', sym='TV', start='Vught', to='Lac des Trois Vallées', default=False),
+    # A89 on past La Bachellerie and Périgueux to Montpon-Ménestérol
+    dict(key='chaudeau', label='Chaudeau', sym='DC', start='Vught', to='Chaudeau', default=False),
+    # A71 on from Vierzon to Clermont-Ferrand, the A75 to Saint-Flour
+    dict(key='taillade', label='La Taillade', sym='Ta', start='Vught', to='La Taillade', default=False),
+    # the A7 south of Valence: Montélimar-Sud, and on to Sénas for the Verdon (D561, A51)
+    dict(key='chamarade', label='La Chamarade', sym='Cm', start='Vught', to='La Chamarade', default=False,
+         via=['Metz-Nord', 'Les Échets', 'Ternay']),
+    dict(key='enriou', label="Domaine d'Enriou", sym='DE', start='Vught', to="Domaine d'Enriou", default=False,
+         via=['Metz-Nord', 'Les Échets', 'Ternay']),
+    # Italy: over the Gotthard (A2), through the Fréjus tunnel (A43/A32) about as far, or through
+    # Austria over the Reschenpass (Vinschgau, A22, SR450 Affi - Peschiera, A4 past Milano)
     dict(key='betulle', label='Le Betulle', sym='LB', start='Vught', to='Le Betulle', default=False,
          via=['Verzweigung Augst'],
-         alternatives=[["Metz-Nord", "Chambéry"]]),
+         alternatives=[["Metz-Nord", "Chambéry"], ["Reschenpass", "Meran", "Bozen Süd", "Affi"]]),
     # England: E40 to Calais, the ferry to Dover, M20/M26/M25
     dict(key='brighton', label='Brighton Sun Club', sym='BS', start='Vught', to='Brighton Sun Club', default=False),
     dict(key='southleigh', label='Southleigh Manor', sym='SM', start='Vught', to='Southleigh Manor', default=False),
@@ -6564,6 +6585,20 @@ def build_graph_page(xlsx_path=DEFAULT_XLSX, start_name=DEFAULT_FROM,
     )
 
 
+
+def osm_credit_svg(right, bottom, font_size, fill='#55554F'):
+    """The OpenStreetMap attribution as SVG: right-aligned text with its
+    baseline just above (right, bottom), on a faint paper-coloured backing
+    so it stays legible over roads, linked to the OSM copyright page."""
+    w = text_width(OSM_CREDIT_TEXT, font_size)
+    pad = font_size * 0.35
+    return (f'<a href="{OSM_CREDIT_URL}" target="_blank"><g class="osm-credit">'
+            f'<rect x="{right - w - pad:.1f}" y="{bottom - font_size * 1.25 - pad:.1f}" width="{w + 2 * pad:.1f}" '
+            f'height="{font_size * 1.25 + 2 * pad:.1f}" fill="#fbfaf6" fill-opacity="0.8"/>'
+            f'<text x="{right:.1f}" y="{bottom - font_size * 0.3:.1f}" text-anchor="end" font-size="{font_size:.1f}" '
+            f'fill="{fill}" font-family="Arial, Helvetica, sans-serif">{_esc(OSM_CREDIT_TEXT)}</text></g></a>')
+
+
 def route_svg_standalone(graph_html, svg, title):
     """A route diagram as a standalone SVG file: the page's own styles,
     with fuel stations, bridges/tunnels (with length), distances and
@@ -6582,7 +6617,8 @@ def route_svg_standalone(graph_html, svg, title):
             f'<rect width="100%" height="100%" fill="#fbfaf6"/>\n'
             f'<text x="16" y="29" font-size="20" font-weight="700" fill="#1B3A6B">{_esc(title)}</text>\n'
             f'<g id="stage" class="points-visible bridges-full distances-on pois-on" transform="translate(0 {band})">'
-            f'{body}</g>\n</svg>\n')
+            f'{body}</g>\n'
+            f'{osm_credit_svg(w - 8, h + band - 4, 11)}\n</svg>\n')
 
 
 # =====================================================================
@@ -6631,6 +6667,8 @@ def combine_pages(map_html, routes, map_tab, page_title, downloads=()):
             .replace('@@TITLE@@', esc(page_title))
             .replace('@@MAP_TAB@@', esc(map_tab))
             .replace('@@ROUTES_TAB@@', routes_tab)
+            .replace('@@OSM_URL@@', OSM_CREDIT_URL)
+            .replace('@@OSM_TEXT@@', esc(OSM_CREDIT_TEXT))
             .replace('@@FRAMES@@', frames))
 
 
@@ -6709,6 +6747,13 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
                                  background:#D3D9E3; margin:-4px auto 10px; }
   body.mobile .menu button { min-height:52px; font-size:17px; padding:0 18px; }
   body.mobile #backdrop { bottom:calc(58px + env(safe-area-inset-bottom)); }
+
+  /* OpenStreetMap attribution (ODbL), small in the bottom-right corner */
+  #osmcredit { position:absolute; right:0; bottom:0; z-index:15; padding:1px 6px; font-size:10px;
+               color:#55554F; background:rgba(251,250,246,.8); border-top-left-radius:4px; }
+  #osmcredit a { color:inherit; text-decoration:none; }
+  #osmcredit a:hover { text-decoration:underline; }
+  body.mobile #osmcredit { bottom:calc(58px + env(safe-area-inset-bottom)); right:env(safe-area-inset-right); }
 </style>
 </head><body>
 <div id="bar" role="tablist">
@@ -6720,6 +6765,7 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
 <div id="routeMenu" class="menu" role="menu"></div>
 <div id="viewMenu" class="menu" role="menu"></div>
 @@FRAMES@@
+<div id="osmcredit"><a href="@@OSM_URL@@" target="_blank" rel="noopener">@@OSM_TEXT@@</a></div>
 <script>
 (function() {
   const frames = Array.from(document.querySelectorAll('iframe.view'));

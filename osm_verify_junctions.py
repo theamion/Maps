@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 osm_verify_junctions.py — Verify junction coordinates against real
-OpenStreetMap motorway-junction nodes (Overpass API).
+OpenStreetMap motorway-junction nodes, read from local Geofabrik extracts
+(see osm_local.py; the public Overpass API is no longer used).
 
 WHY THIS EXISTS
 ----------------
@@ -36,19 +37,19 @@ Latitude/Longitude or any other existing column). You review the
 proposed coordinates yourself and decide what to accept — consistent
 with "never silently repair topology" for this project.
 
-RATE LIMITING / RESUMABILITY
------------------------------
-This calls a free public Overpass API. To be a good citizen (and to
-avoid getting temporarily blocked), it:
-  - waits `--delay` seconds between requests (default 1.5s)
-  - pauses `--batch-pause` seconds every `--batch-size` junctions (default
-    20 junctions / 12s pause)
-  - retries with backoff on rate-limit/server errors, rotating across a
-    small list of public Overpass mirrors
-  - writes results to a JSON cache after every junction, so if you
-    interrupt the script (Ctrl+C, laptop sleeps, network drops) you can
-    just run it again and it will skip everything already resolved
-    (junctions that ended in ERROR, e.g. a server timeout, are retried)
+OSM DATA / RESUMABILITY
+------------------------
+All OSM lookups are answered locally from the per-country road caches
+of osm_local.py (motorway, trunk, primary and secondary roads plus
+motorway junctions, built from the Geofabrik extracts in --extracts-dir,
+default osm_extracts/). No network requests are made, except to download
+an extract for a point outside the countries already there (one file at
+a time); --no-download skips such points instead.
+
+Results are written to a JSON cache after every junction, so if you
+interrupt the script (Ctrl+C, laptop sleeps) you can just run it again
+and it will skip everything already resolved (junctions that ended in
+ERROR are retried).
 
 By default it reads junctions_topology_v6.xlsx and Holidays.xlsx next to
 this script and writes the OSM columns into the Junctions tab of
@@ -57,7 +58,6 @@ columns instead of adding new ones. Pass --holidays-xlsx '' to skip the
 Holidays step and go straight to OSM.
 
 Usage:
-    pip3 install requests
     python3 osm_verify_junctions.py
 
     # do a small test run first, into a copy:
@@ -69,22 +69,16 @@ import json
 import math
 import os
 import re
-import time
 import unicodedata
 
-import requests
 from openpyxl import load_workbook
+
+from osm_local import DEFAULT_EXTRACTS_DIR, GeofabrikLocal
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_XLSX = os.path.join(SCRIPT_DIR, "junctions_topology_v6.xlsx")
 DEFAULT_HOLIDAYS = os.path.join(SCRIPT_DIR, "Holidays.xlsx")
 DEFAULT_CACHE = os.path.join(SCRIPT_DIR, "osm_junction_cache.json")
-
-OVERPASS_MIRRORS = [
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
-]
 
 # Prefixes that name the *kind* of junction rather than the place — stripped
 # off before matching against OSM name/ref tags, in the languages used
@@ -95,8 +89,6 @@ KIND_PREFIXES = [
     "knooppunt", "afrit", "aansluiting",
     "échangeur", "sortie",
 ]
-
-HEADERS = {"User-Agent": "holiday-route-db-junction-check/1.0 (personal hobby project)"}
 
 # Row types in Holidays.xlsx's 'Database' sheet worth matching junctions
 # against (i.e. actual interchanges/exits/crossings, not scenery points).
@@ -282,31 +274,6 @@ def parse_roads_meeting(raw, default_country=None):
     return results
 
 
-def expand_ref_variants(token, country):
-    """Alternate ways OSM might record the same road, beyond the bare
-    number — e.g. a German 'A3' is legally a 'Bundesautobahn 3' and is
-    sometimes tagged/named as 'BAB3' / 'BAB 3' rather than plain 'A3'."""
-    m = re.match(r"^([A-Z]{1,2})(\d{1,3})$", token)
-    ref_variants = [token]
-    name_variants = []
-    if m:
-        prefix, num = m.groups()
-        ref_variants.append(f"{prefix}\\s*{num}")  # allow 'A 3' as well as 'A3'
-        if country == "DE" and prefix == "A":
-            ref_variants += [f"BAB\\s*{num}", f"BAB{num}"]
-            name_variants.append(f"Bundesautobahn\\s*{num}\\b")
-    else:
-        ref_variants.append(re.escape(token))
-    # dedupe while preserving order
-    seen = set()
-    ref_out = []
-    for v in ref_variants:
-        if v not in seen:
-            seen.add(v)
-            ref_out.append(v)
-    return ref_out, name_variants
-
-
 def _seg_intersection(p1, p2, p3, p4):
     """Classic 2D line-segment intersection (lat/lon treated as flat
     coordinates — fine at the few-km scale a single junction spans).
@@ -325,36 +292,7 @@ def _seg_intersection(p1, p2, p3, p4):
     return None
 
 
-def fetch_road_ways(token, country, lat, lon, radius_m, session, timeout=30):
-    """Fetch geometry of motorway/trunk/primary/secondary/tertiary ways
-    matching this road, near (lat, lon) — trying the bare number against
-    `ref` and `int_ref` (European E-numbers often live in int_ref), plus
-    country-specific alternate namings (e.g. German 'BAB3'/'Bundesautobahn
-    3' for 'A3') against `ref`/`name`, all in one query."""
-    ref_variants, name_variants = expand_ref_variants(token, country)
-    highway_re = "^(motorway|trunk|primary|secondary|tertiary)(_link)?$"
-    ref_alt = "|".join(ref_variants)
-    clauses = [
-        f'way["highway"~"{highway_re}"]["ref"~"(^|;)\\\\s*({ref_alt})(\\\\s*;|$)",i](around:{radius_m},{lat},{lon});',
-        f'way["highway"~"{highway_re}"]["int_ref"~"(^|;)\\\\s*({ref_alt})(\\\\s*;|$)",i](around:{radius_m},{lat},{lon});',
-    ]
-    for nv in name_variants:
-        clauses.append(f'way["highway"~"{highway_re}"]["name"~"{nv}",i](around:{radius_m},{lat},{lon});')
-    query = f'[out:json][timeout:25];(' + "".join(clauses) + ');out geom;'
-    for mirror in OVERPASS_MIRRORS:
-        try:
-            resp = session.post(mirror, data={"data": query}, headers=HEADERS, timeout=timeout)
-            if resp.status_code == 200:
-                return resp.json().get("elements", [])
-            if resp.status_code in (429, 504, 502, 503):
-                time.sleep(3)
-                continue
-        except requests.RequestException:
-            time.sleep(2)
-    return []
-
-
-def find_road_crossing(roads_meeting_raw, default_country, cur_lat, cur_lon, session, radii_m):
+def find_road_crossing(roads_meeting_raw, default_country, cur_lat, cur_lon, local, radii_m):
     """Fallback for when no named motorway_junction node matches: fetch
     the real OSM geometry of the roads that are recorded as meeting at
     this junction, and compute where their lines actually cross. This is
@@ -367,9 +305,7 @@ def find_road_crossing(roads_meeting_raw, default_country, cur_lat, cur_lon, ses
     for radius_m in radii_m:
         ways_by_ref = {}
         for token, country in refs:
-            elements = fetch_road_ways(token, country, cur_lat, cur_lon, radius_m, session)
-            time.sleep(0.4)
-            ways = [el for el in elements if el.get("type") == "way" and el.get("geometry")]
+            ways = local.road_ways_near(token, country, cur_lat, cur_lon, radius_m)
             if ways:
                 ways_by_ref[token] = ways
 
@@ -406,34 +342,7 @@ def find_road_crossing(roads_meeting_raw, default_country, cur_lat, cur_lon, ses
                 detail=f"geen naam-match en geen wegkruising gevonden voor {refs}")
 
 
-def overpass_query(lat, lon, radius_m, name_term, session, timeout=30):
-    name_escaped = name_term.replace('"', '')
-    query = (
-        f'[out:json][timeout:25];'
-        f'('
-        f'node["highway"="motorway_junction"]["name"~"{name_escaped}",i](around:{radius_m},{lat},{lon});'
-        f'node["highway"="motorway_junction"]["ref"~"{name_escaped}",i](around:{radius_m},{lat},{lon});'
-        f')'
-        f';out body;'
-    )
-    last_err = None
-    for mirror in OVERPASS_MIRRORS:
-        try:
-            resp = session.post(mirror, data={"data": query}, headers=HEADERS, timeout=timeout)
-            if resp.status_code == 200:
-                return resp.json().get("elements", [])
-            if resp.status_code in (429, 504, 502, 503):
-                last_err = f"{mirror}: HTTP {resp.status_code} (busy), trying next mirror"
-                time.sleep(3)
-                continue
-            last_err = f"{mirror}: HTTP {resp.status_code}"
-        except requests.RequestException as e:
-            last_err = f"{mirror}: {e}"
-            time.sleep(2)
-    raise RuntimeError(last_err or "all Overpass mirrors failed")
-
-
-def verify_one(jid, name, roads_meeting, country, cur_lat, cur_lon, session, radii_m,
+def verify_one(jid, name, roads_meeting, country, cur_lat, cur_lon, local, radii_m,
                 holidays_index=None, holidays_fuzzy_threshold=0.84):
     """1) Try the Holidays.xlsx source first (the map's own original,
     hand-curated data). 2) If that has no match, try increasing search
@@ -450,12 +359,7 @@ def verify_one(jid, name, roads_meeting, country, cur_lat, cur_lon, session, rad
     for radius_m in radii_m:
         all_elements = []
         for term in candidates_tried:
-            try:
-                elements = overpass_query(cur_lat, cur_lon, radius_m, term, session)
-            except RuntimeError as e:
-                return dict(status="ERROR", detail=str(e))
-            all_elements.extend(elements)
-            time.sleep(0.4)  # be polite between the (few) sub-queries of one junction
+            all_elements.extend(local.junction_nodes_near(cur_lat, cur_lon, radius_m, term))
         if not all_elements:
             continue
         # dedupe by node id, compute distance to current stored coordinate
@@ -477,7 +381,7 @@ def verify_one(jid, name, roads_meeting, country, cur_lat, cur_lon, session, rad
         )
     # no named motorway_junction found anywhere in range — fall back to the
     # real crossing point of the roads recorded as meeting here
-    return find_road_crossing(roads_meeting, country, cur_lat, cur_lon, session, radii_m)
+    return find_road_crossing(roads_meeting, country, cur_lat, cur_lon, local, radii_m)
 
 
 def main():
@@ -487,9 +391,10 @@ def main():
                     help="workbook to write the OSM columns to (default: the --xlsx workbook itself)")
     ap.add_argument("--cache", default=DEFAULT_CACHE)
     ap.add_argument("--radii-km", default="15,40", help="comma-separated search radii to try in order (km)")
-    ap.add_argument("--delay", type=float, default=1.5, help="seconds between junctions")
-    ap.add_argument("--batch-size", type=int, default=20)
-    ap.add_argument("--batch-pause", type=float, default=12.0, help="seconds to pause after each batch")
+    ap.add_argument("--extracts-dir", default=DEFAULT_EXTRACTS_DIR,
+                    help="directory for the Geofabrik extracts and their road caches")
+    ap.add_argument("--no-download", action="store_true",
+                    help="only use extracts already in --extracts-dir; skip regions that are missing")
     ap.add_argument("--limit", type=int, default=None, help="only process the first N junctions (for testing)")
     ap.add_argument("--holidays-xlsx", default=DEFAULT_HOLIDAYS,
                      help="path to the original Holidays.xlsx (primary source, tried before OSM); "
@@ -523,10 +428,10 @@ def main():
     if args.limit:
         rows = rows[: args.limit]
 
-    session = requests.Session()
-    # junctions that failed with a network/server ERROR are retried on the next run
+    # junctions that failed with an ERROR are retried on the next run
     todo = [r for r in rows if r[0].value and cache.get(r[0].value, {}).get("status", "ERROR") == "ERROR"]
-    print(f"{len(rows)} junctions totaal, {len(todo)} nog te verifiëren via Overpass.")
+    print(f"{len(rows)} junctions totaal, {len(todo)} nog te verifiëren via lokale Geofabrik-extracten.")
+    local = GeofabrikLocal(args.extracts_dir, allow_download=not args.no_download)
 
     for idx, row in enumerate(todo, 1):
         jid = row[0].value
@@ -540,7 +445,7 @@ def main():
         else:
             print(f"[{idx}/{len(todo)}] {jid} {name} ...", end=" ", flush=True)
             try:
-                result = verify_one(jid, name, roads_meeting, country, lat, lon, session, radii_m,
+                result = verify_one(jid, name, roads_meeting, country, lat, lon, local, radii_m,
                                      holidays_index, args.holidays_fuzzy_threshold)
             except Exception as e:
                 result = dict(status="ERROR", detail=str(e))
@@ -549,11 +454,6 @@ def main():
 
         with open(args.cache, "w", encoding="utf-8") as f:
             json.dump(cache, f, ensure_ascii=False, indent=1)
-
-        time.sleep(args.delay)
-        if idx % args.batch_size == 0 and idx < len(todo):
-            print(f"--- batch klaar ({idx}/{len(todo)}), pauze {args.batch_pause}s ---")
-            time.sleep(args.batch_pause)
 
     # --- write output workbook with new, additive columns ---
     wb_out = load_workbook(args.xlsx)

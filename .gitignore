@@ -5,3 +5,5 @@ serways_cache.json
 __pycache__/
 # generated print SVG/PDF exports (large binaries, regenerated on demand)
 print_output/
+# Geofabrik extracts and road caches for osm_local.py (large, re-downloadable)
+osm_extracts/

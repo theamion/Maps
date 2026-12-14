@@ -22,6 +22,7 @@ in the script's own folder, whichever directory you run it from.
 | `osm_verify_junctions.py` | Checks junction coordinates against Holidays.xlsx and OpenStreetMap |
 | `osm_segment_distances.py` | Checks segment distances against OSRM driving distances |
 | `osm_point_leg_distances.py` | Measures each fuel station's distance along its segment with OSRM → `OSM DistanceFromStart (km)` in the Points tab (used by the route diagram) |
+| `osm_local.py` | Answers the OpenStreetMap lookups of the two `osm_*` scripts above from local Geofabrik extracts (downloaded once into `osm_extracts/`) instead of a public Overpass server |
 | `apply_osm_coords.py`, `apply_osm_distances.py` | Copy reviewed OSM results into `Latitude`/`Longitude` and `Distance (km)` |
 | `check_data_integrity.py` | Checks the workbook's cross-sheet references (segments, points, river and border chains, duplicate IDs) and warns about orphans |
 | `osm_junction_cache.json`, `osm_segment_cache.json`, `serways_cache.json` | Caches for the OSM/serways checks, so runs can resume |
@@ -40,8 +41,10 @@ portrait, 168 × 238 cm, with every bridge, tunnel, fuel-station and
 point-of-interest name and brand logo readable; without the landscape layer).
 These two focus on the Alps and leave out the destinations in France, Italy
 and England (le Voconce, Alpe d'Huez, Grand Bois, La Petite Brenne, Rastignac,
-le Couderc, L'Eglantière, Le Betulle, Brighton Sun Club and Southleigh Manor:
-`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,betulle,brighton,southleigh`); **`holidays-complete.svg`** is
+le Couderc, L'Eglantière, Lac des Trois Vallées, Chaudeau, La Taillade, La Chamarade,
+Domaine d'Enriou, Le Betulle,
+Brighton Sun Club and Southleigh Manor:
+`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh`); **`holidays-complete.svg`** is
 the same print map with every destination (`--print-svg-complete`). The page
 itself (`holidays.html`) always has every destination. The page links to all three under
 **Weergave → Downloaden**, and they are published at
@@ -71,7 +74,8 @@ generated page shows their data.
 - Python 3
 - `openpyxl` (all scripts)
 - `networkx` (`mapmaking.py`)
-- `requests` (the two `osm_*` scripts; `serways_brands.py` only needs the
+- `requests` (`osm_segment_distances.py` and `osm_point_leg_distances.py` for
+  OSRM; `osm_verify_junctions.py` and `serways_brands.py` only need the
   standard library)
 - `cairosvg` (optional, only for `mapmaking.py --print-pdf`)
 
@@ -213,10 +217,12 @@ same name again only `RIVER_LABEL_REPEAT` further on.
 ### Destinations and route highlight (Kaart only)
 
 `MAP_DESTINATIONS` in `mapmaking.py` lists the destinations: Berwang and
-Serfaus (on when the page opens), and Val Gardena, Bad Bentheim, Soete Haert,
+Serfaus (on when the page opens), and Val Gardena, Camping Ötztal (Längenfeld,
+up the B186 from Haiming-Ötztal; in the Alps, so also on the standard print
+map), Bad Bentheim, Soete Haert,
 Wirfttal, Coffee Ride, le Voconce, Alpe d'Huez, Grand Bois, La Petite Brenne,
-Rastignac, le Couderc, L'Eglantière, Le Betulle, Brighton Sun Club and
-Southleigh Manor (off). Each is a toggle in Weergave (and in the
+Rastignac, le Couderc, L'Eglantière, Lac des Trois Vallées, Chaudeau, La Taillade,
+La Chamarade, Domaine d'Enriou, Le Betulle, Brighton Sun Club and Southleigh Manor (off). Each is a toggle in Weergave (and in the
 map's own button panel). A destination's routes are its main route (the
 shortest one from Vught, through `via` in order: Serfaus via Lindau) and one
 route per chain in `alternatives`: the shortest route from Vught through that
@@ -242,8 +248,14 @@ hairpins. Its alternative leaves the A31 at Dijon for the A39, A40 and A42
 (Bourg-en-Bresse, Pont-d'Ain). Grand Bois (the former naturist campsite
 Domaine du Grand Bois in Tupin-et-Semons, now Village Huttopia Pays de
 Condrieu, near Vienne) follows the A7 from Ternay past Vienne to the exit at
-Saint-Romain-en-Gal (signposted Ampuis/Condrieu), crosses the Rhône and climbs
-into the Pilat on the D386/D615.
+Saint-Romain-en-Gal (signposted Ampuis/Condrieu; the A7 crosses the Rhône twice
+around Vienne, so the exit lies on the west bank) and climbs into the Pilat on
+the D386/D615. From Grand Bois two connections lead on: to Paris over the A6
+from Beaune to Wissous (where the western corridor runs), and to le Couderc over
+the D502 to Rive-de-Gier, the A47/N88 through Saint-Étienne, the A72, and the
+A89 past Clermont-Ferrand and Ussel to the A20 at Saint-Germain-les-Vergnes,
+north of Brive. These connections are shown with either of their two
+destinations; a part whose other end is hidden drops out with it.
 
 The four destinations in the west of France take the E17 from Antwerpen
 (Kennedytunnel, Gent, Kortrijk) to Rekkem, the A22 to Lille, the A1 to Le
@@ -256,13 +268,34 @@ campsite in Naussannes, near Bergerac) is reached over D roads through the
 Vézère valley (Montignac, Les Eyzies) to Le Buisson and along the Dordogne.
 L'Eglantière (naturist campsite in Aries-Espénan, Hautes-Pyrénées) stays on
 the A20 to Montauban, takes the A62 to Toulouse, the ring and N124 to
-L'Isle-Jourdain and the D634/D632 via Lombez.
+L'Isle-Jourdain and the D634/D632 via Lombez. Lac des Trois Vallées (campsite on a lake
+south-east of Lectoure, Gers) shares that route to Montauban, then takes the
+A62 towards Bordeaux to exit 8 Valence d'Agen and D roads through the Arrats
+valley (D953, D88, D40, D7) to Lectoure. Chaudeau (Domaine Naturiste de
+Chaudeau, Saint-Géraud-de-Corps, Dordogne) stays on the A89 past Périgueux to
+the exit Montpon-Ménestérol and takes the D708/D33 south. La Taillade
+(Domaine de La Taillade, naturist campsite on an organic farm above the
+Truyère gorges in Neuvéglise-sur-Truyère, Cantal) stays on the A71 at Vierzon,
+past Bourges and Montluçon to Clermont-Ferrand, takes the A75 to Saint-Flour and
+the D909/D926/D921 to Neuvéglise.
+
+La Chamarade (Domaine de la Chamarade, Chamaret, Drôme) and Domaine d'Enriou
+(naturist campsite in Saint-Laurent-du-Verdon, Alpes-de-Haute-Provence;
+reported closed) follow le Voconce's route down the A7. La Chamarade leaves it
+at Montélimar-Sud for the D133/D541 via Grignan; Domaine d'Enriou stays on the
+A7 to Sénas, crosses to Pertuis on the D7N/D23/D561 through the Durance valley,
+takes the A51 to Saint-Paul-lez-Durance and the D952/D315/D11 to the Verdon.
 
 Le Betulle (naturist village in La Cassa, near Turin) goes to Basel, splits
 off the A3 at Verzweigung Augst onto the A2 over the Gotthard (Luzern,
 Chiasso), the A9/A8 to Milano-Pero, the A4 to Turin and the Tangenziale
 (A55) to Pianezza. The alternative, about as long, goes through France
-(Metz, Lyon, A43) to Chambéry, through the Fréjus tunnel and the A32.
+(Metz, Lyon, A43) to Chambéry, through the Fréjus tunnel and the A32. A third
+goes through Austria over the Reschenpass (as the Val Gardena alternative),
+down the Vinschgau to Meran and Bozen, the A22 to Affi, the SR450 along the
+south of Lake Garda to Peschiera and the A4 past Brescia and Bergamo to
+Milano-Pero. From Nauders the road through the Engadin and over the Maloja
+would be about 160 km shorter; the Reschenpass was chosen.
 
 The two destinations in England leave the E17 at Zwijnaarde (Gent) for the
 E40 (A10, A18) to the border at Adinkerke and the A16 to the ferry port of
@@ -282,8 +315,8 @@ Everything that exists only for some destinations has their keys in the
 `Alleen voor bestemming` column (comma-separated) of Segments, Junctions,
 Rivers, River Junctions, Points of Interest, City Labels and Border Nodes:
 the French roads have `voconce`, `alpedhuez` or both, and so on for
-`grandbois`, `petitebrenne`, `rastignac`, `couderc`, `eglantiere`,
-`betulle`, `brighton` and `southleigh`. `--skip-destination
+`grandbois`, `petitebrenne`, `rastignac`, `couderc`, `eglantiere`, `lectoure`,
+`chaudeau`, `taillade`, `chamarade`, `enriou`, `betulle`, `brighton` and `southleigh`. `--skip-destination
 voconce,alpedhuez` builds the map without them: it works on a copy of the
 workbook without the rows whose column lists only skipped keys, and without
 what depends on them (junctions no remaining segment reaches, Points on a
@@ -876,9 +909,40 @@ Both scripts write their results as extra columns in
 `Latitude`, `Longitude` or `Distance (km)`, so you review the results and decide
 what to correct.
 
-They call free public APIs, so they wait between requests. Results go into a
-JSON cache after every item, so you can stop with Ctrl+C and rerun the same
-command to continue. On a rerun:
+Driving distances come from the public OSRM demo server, which allows at most
+one request per second, so the scripts wait between requests (`--delay`,
+`--osrm-delay`, `--batch-size`, `--batch-pause`).
+
+OpenStreetMap data (motorway junctions and road geometry) is **not** fetched
+from a public Overpass server: overpass-api.de has permanently banned this
+machine, and the other mirrors are just as easy to overload. Instead
+`osm_local.py` reads it from Geofabrik extracts:
+
+- `osm_extracts/` (gitignored) holds the country extracts: germany,
+  netherlands, belgium, luxembourg, france, switzerland, austria, italy and
+  england (about 17.6 GB together), named `<region-id>.osm.pbf` after
+  Geofabrik's region ids
+- each country is read once into a road cache, `<region-id>.roads/`: all
+  motorways and provincial/regional roads (OSM `highway=motorway`, `trunk`,
+  `primary`, `secondary` and their ramps) with their numbers and geometry,
+  plus all motorway junctions, split into tiles of half a degree so a lookup
+  only loads the tiles around it. Smaller roads are not in it. Reading a
+  country is slow in pure Python (minutes for Luxembourg, hours for Germany
+  or France), so build the caches up front:
+
+  ```bash
+  python3 osm_local.py build            # every extract that has no cache yet
+  python3 osm_local.py build germany    # rebuild one (e.g. after a fresh download)
+  ```
+
+- a coordinate is answered from the extract on disk that covers it. Only
+  for a coordinate outside these countries is the smallest Geofabrik region
+  downloaded (one file at a time, with a pause) and cached
+- with `--extracts-dir DIR` you use another directory; with `--no-download`
+  regions without an extract are skipped instead of downloaded
+
+Results go into a JSON cache after every item, so you can stop with Ctrl+C and
+rerun the same command to continue. On a rerun:
 
 - items that failed with `ERROR` (for example a server timeout) are retried
 - the existing result columns are refilled, not added a second time
@@ -893,7 +957,8 @@ Options for both scripts:
 | `--output` | same as `--xlsx` | Workbook to write to. Pass another name to write to a copy |
 | `--cache` | `osm_junction_cache.json` / `osm_segment_cache.json` | Cache file |
 | `--limit N` | all | Only process the first N items (for testing) |
-| `--delay`, `--batch-size`, `--batch-pause` | | Rate limiting |
+| `--delay`, `--batch-size`, `--batch-pause` | | Pauses between OSRM requests (`osm_segment_distances.py`, `osm_point_leg_distances.py`) |
+| `--extracts-dir`, `--no-download` | `osm_extracts/` | Where the Geofabrik extracts go, and whether missing ones may be downloaded (`osm_verify_junctions.py`, `osm_point_leg_distances.py`) |
 
 Test run that leaves the database untouched:
 

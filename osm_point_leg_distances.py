@@ -27,8 +27,9 @@ Innerbraz, and this script exists specifically to catch both:
 
 So for every point this script:
   - first snaps the point's coordinate onto the ACTUAL named road geometry
-    for that segment (same Overpass road-fetch this project's junction
-    checker uses), not just wherever OSRM's nearest-neighbour lands it;
+    for that segment (the same local Geofabrik road lookup this project's
+    junction checker uses, see osm_local.py), not just wherever OSRM's
+    nearest-neighbour lands it;
   - queries OSRM in BOTH directions for every leg and keeps the smaller;
   - checks the sum of all legs against the segment's real (OSRM) direct
     junction-to-junction distance;
@@ -46,13 +47,17 @@ refills those columns instead of adding a second set. mapmaking.py uses
 'OSM DistanceFromStart (km)' for the distances between fuel stations in
 the route diagram.
 
-RATE LIMITING / RESUMABILITY
------------------------------
-Same spirit as osm_verify_junctions.py / osm_segment_distances.py:
-  - a small delay between the (cheap, high-limit) OSRM calls
-  - the usual --delay / --batch-size / --batch-pause around the
-    (heavier) Overpass road-snap call, one per point
-  - a JSON cache written after every point, so Ctrl+C / a dropped
+OSM DATA / RATE LIMITING / RESUMABILITY
+----------------------------------------
+  - the road geometry for the snap comes from the per-country road caches
+    of osm_local.py (motorway, trunk, primary and secondary roads, built
+    from the Geofabrik extracts in --extracts-dir, default osm_extracts/);
+    no Overpass server is involved. A point outside those countries gets
+    its extract downloaded, one file at a time; --no-download skips it.
+  - the OSRM demo server allows at most one request per second, so
+    --osrm-delay defaults to 1 s between calls, and --batch-size /
+    --batch-pause add a longer pause every few segments
+  - a JSON cache written after every segment, so Ctrl+C / a dropped
     connection just means re-running the script to pick up where it
     left off - already-cached points and edges are not re-queried, except
     those that ended in ERROR or SEGMENT_UNREACHABLE (retried)
@@ -78,16 +83,13 @@ from collections import defaultdict
 import requests
 from openpyxl import load_workbook
 
+from osm_local import DEFAULT_EXTRACTS_DIR, GeofabrikLocal
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_XLSX = os.path.join(SCRIPT_DIR, "junctions_topology_v6.xlsx")
 DEFAULT_CACHE = os.path.join(SCRIPT_DIR, "osm_point_leg_cache.json")
 RETRY_STATUSES = ("ERROR", "SEGMENT_UNREACHABLE")
 
-OVERPASS_MIRRORS = [
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
-]
 OSRM_SERVERS = ["https://router.project-osrm.org"]
 
 HEADERS = {"User-Agent": "holiday-route-db-point-leg-check/1.0 (personal hobby project)"}
@@ -143,53 +145,6 @@ def road_token_from_field(road_field):
     return token, country
 
 
-def expand_ref_variants(token, country):
-    m = re.match(r"^([A-Z]{1,2})(\d{1,3})$", token)
-    ref_variants = [token]
-    name_variants = []
-    if m:
-        prefix, num = m.groups()
-        ref_variants.append(f"{prefix}\\s*{num}")
-        if country == "DE" and prefix == "A":
-            ref_variants += [f"BAB\\s*{num}", f"BAB{num}"]
-            name_variants.append(f"Bundesautobahn\\s*{num}\\b")
-    else:
-        ref_variants.append(re.escape(token))
-    seen, ref_out = set(), []
-    for v in ref_variants:
-        if v not in seen:
-            seen.add(v)
-            ref_out.append(v)
-    return ref_out, name_variants
-
-
-def fetch_road_ways(token, country, lat, lon, radius_m, session, timeout=30):
-    """Same query as osm_verify_junctions.py's road-crossing fallback, but
-    used here to get the road's own geometry to snap a POINT onto, rather
-    than to intersect two roads."""
-    ref_variants, name_variants = expand_ref_variants(token, country)
-    highway_re = "^(motorway|trunk|primary|secondary|tertiary)(_link)?$"
-    ref_alt = "|".join(ref_variants)
-    clauses = [
-        f'way["highway"~"{highway_re}"]["ref"~"(^|;)\\\\s*({ref_alt})(\\\\s*;|$)",i](around:{radius_m},{lat},{lon});',
-        f'way["highway"~"{highway_re}"]["int_ref"~"(^|;)\\\\s*({ref_alt})(\\\\s*;|$)",i](around:{radius_m},{lat},{lon});',
-    ]
-    for nv in name_variants:
-        clauses.append(f'way["highway"~"{highway_re}"]["name"~"{nv}",i](around:{radius_m},{lat},{lon});')
-    query = f'[out:json][timeout:25];(' + "".join(clauses) + ');out geom;'
-    for mirror in OVERPASS_MIRRORS:
-        try:
-            resp = session.post(mirror, data={"data": query}, headers=HEADERS, timeout=timeout)
-            if resp.status_code == 200:
-                return resp.json().get("elements", [])
-            if resp.status_code in (429, 504, 502, 503):
-                time.sleep(3)
-                continue
-        except requests.RequestException:
-            time.sleep(2)
-    return []
-
-
 def nearest_point_on_polyline(lat, lon, poly):
     """poly: list of (lat, lon). Returns (snap_lat, snap_lon, dist_km) for
     the closest point on the polyline to (lat, lon), projecting onto each
@@ -217,7 +172,7 @@ def nearest_point_on_polyline(lat, lon, poly):
     return best
 
 
-def snap_to_road(lat, lon, road_field, session, radii_m):
+def snap_to_road(lat, lon, road_field, local, radii_m):
     """Try to snap (lat, lon) onto the actual road geometry for this
     segment's Road field, at increasing search radii. Returns a dict with
     status SNAPPED (+ snapped lat/lon/dist) or NO_ROAD_GEOMETRY (falls
@@ -226,9 +181,7 @@ def snap_to_road(lat, lon, road_field, session, radii_m):
     if not token:
         return dict(status="NO_ROAD_FIELD", snap_lat=lat, snap_lon=lon, snap_dist_km=None)
     for radius_m in radii_m:
-        elements = fetch_road_ways(token, country, lat, lon, radius_m, session)
-        time.sleep(0.4)
-        ways = [el for el in elements if el.get("type") == "way" and el.get("geometry")]
+        ways = local.road_ways_near(token, country, lat, lon, radius_m)
         if not ways:
             continue
         best = None
@@ -284,7 +237,7 @@ def leg_both_directions(latA, lonA, latB, lonB, session, osrm_delay):
 # Main per-edge processing
 # --------------------------------------------------------------------------
 
-def process_edge(edge_id, seg, pts, junctions, session, radii_m, osrm_delay, tolerance_pct):
+def process_edge(edge_id, seg, pts, junctions, session, local, radii_m, osrm_delay, tolerance_pct):
     """pts: list of point dicts on this edge, already sorted by their
     existing PositionOnEdge (our best prior guess at order along the
     road). Returns a dict {point_id: result_dict}."""
@@ -298,7 +251,7 @@ def process_edge(edge_id, seg, pts, junctions, session, radii_m, osrm_delay, tol
 
     # snap every point onto the segment's own road first
     for p in pts:
-        p["_snap"] = snap_to_road(p["lat"], p["lon"], seg["road"], session, radii_m)
+        p["_snap"] = snap_to_road(p["lat"], p["lon"], seg["road"], local, radii_m)
 
     # chain: [from-junction, point1, point2, ..., to-junction]
     anchors = (
@@ -426,8 +379,13 @@ def main():
                          "pass --category \"\" to process every point type")
     ap.add_argument("--radii-km", default="0.3,0.8,1.5,3",
                     help="comma-separated search radii to try when snapping a point onto its road (km)")
-    ap.add_argument("--delay", type=float, default=1.5, help="seconds between points (paces the Overpass snap call)")
-    ap.add_argument("--osrm-delay", type=float, default=0.3, help="seconds between the (cheaper) OSRM calls")
+    ap.add_argument("--extracts-dir", default=DEFAULT_EXTRACTS_DIR,
+                    help="directory for the Geofabrik extracts and their road caches")
+    ap.add_argument("--no-download", action="store_true",
+                    help="only use extracts already in --extracts-dir; skip regions that are missing")
+    ap.add_argument("--delay", type=float, default=1.0, help="extra seconds between segments")
+    ap.add_argument("--osrm-delay", type=float, default=1.0,
+                    help="seconds between OSRM calls (the public demo server allows at most 1 per second)")
     ap.add_argument("--batch-size", type=int, default=15)
     ap.add_argument("--batch-pause", type=float, default=10.0)
     ap.add_argument("--tolerance-pct", type=float, default=DEFAULT_TOLERANCE_PCT,
@@ -494,6 +452,7 @@ def main():
           f"{args.category or 'alle'}), {len(todo_edges)} segmenten nog (deels) te verwerken.")
 
     session = requests.Session()
+    local = GeofabrikLocal(args.extracts_dir, allow_download=not args.no_download)
     for idx_e, eid in enumerate(todo_edges, 1):
         pts = points_by_edge[eid]
         pending = [p for p in pts if needs_work(p["id"])]
@@ -502,7 +461,7 @@ def main():
         seg = segments[eid]
         print(f"[{idx_e}/{len(todo_edges)}] {eid} ({seg['road']}, {len(pts)} punt(en)) ...", flush=True)
         try:
-            results = process_edge(eid, seg, pts, junctions, session, radii_m, args.osrm_delay, args.tolerance_pct)
+            results = process_edge(eid, seg, pts, junctions, session, local, radii_m, args.osrm_delay, args.tolerance_pct)
         except Exception as e:
             results = {p["id"]: dict(status="ERROR", detail=str(e)) for p in pts}
         for pid, r in results.items():
