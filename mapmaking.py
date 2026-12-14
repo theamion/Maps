@@ -616,6 +616,10 @@ PALETTE = [
 NAVY_BLUE = "#1B3A6B"
 PINNED_COLOURS = {"A2": NAVY_BLUE, "A61": NAVY_BLUE, "A7": NAVY_BLUE}
 LOCAL_ROAD_COLOUR = "#8A8A85"
+# a ferry crossing (a Segments Road starting with "Ferry"): a dashed blue line
+# over the water, without a road number
+FERRY_COLOUR = "#2E86C1"
+FERRY_DASH = "8,6"
 
 
 # --------------------------------------------------------------- loading ---
@@ -642,6 +646,7 @@ def load_all(xlsx_path):
             'tier': row[idx.get('Junction tier', -1)] if 'Junction tier' in idx else 'Medium',
             'jtype': row[idx.get('Junction type', -1)] if 'Junction type' in idx else 'Junction',
             'country': row[idx['Country']] if 'Country' in idx else None,
+            'dest_only': row[idx[DEST_ONLY_COLUMN]] if DEST_ONLY_COLUMN in idx else None,
         }
 
     # Roads (canonical -> hierarchy/layout params)
@@ -692,6 +697,8 @@ def canonical_road_id(road):
     r = road.strip()
     if r.lower().startswith('lokale weg'):
         return 'LOKALE_WEG'
+    if r.lower().startswith('ferry'):
+        return 'FERRY'
     base = r.split('(')[0].strip()
     return base if base else r
 
@@ -1148,6 +1155,8 @@ def build_border_polylines(wb, pos, junctions, river_pos=None):
             'name': row[idx['Name']], 'type': row[idx['BorderNodeType']],
             'lat': row[idx.get('Latitude')], 'lon': row[idx.get('Longitude')],
             'river': linked_r,
+            'dest': {k.strip() for k in str(row[idx[DEST_ONLY_COLUMN]] or '').split(',') if k.strip()}
+                    if DEST_ONLY_COLUMN in idx else set(),
         }
 
     wss = wb['Border Segments']
@@ -1213,7 +1222,12 @@ def road_key(road):
 
 
 def is_local_road(road):
-    return road_key(road) == 'LOKALE_WEG'
+    """No road number, no overview label: local roads and ferries."""
+    return road_key(road) in ('LOKALE_WEG', 'FERRY')
+
+
+def is_ferry(road):
+    return road_key(road) == 'FERRY'
 
 
 def assign_road_labels(segments, polylines, X, Y, clearance=MAP_ROAD_LABEL_CLEARANCE):
@@ -1437,6 +1451,8 @@ def assign_road_colours(segments, palette, pos=None, X=None, Y=None, base_separa
             colours[key] = colour
     if 'LOKALE_WEG' in road_keys:
         colours['LOKALE_WEG'] = LOCAL_ROAD_COLOUR
+    if 'FERRY' in road_keys:
+        colours['FERRY'] = FERRY_COLOUR
     reserved_colours = set(colours.values())
 
     lab_cache = {}
@@ -3174,7 +3190,18 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     def vis_wrap(svg, vis):
         return zoom_wrap(svg, vis[0], ov_cls(vis[1])) if vis else svg
 
-    parts = [f'<svg width="{width:.0f}" height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}" '
+    # the page opens on the part of the map that isn't only there for some
+    # destinations (no "Alleen voor bestemming"): the far-away ones are off
+    # by default and would otherwise shrink the view
+    core = [(X(pos[j][0]), Y(pos[j][1])) for j, jn in junctions.items() if j in pos and not jn.get('dest_only')]
+    focus = ''
+    if core:
+        fx0, fx1 = min(p[0] for p in core), max(p[0] for p in core)
+        fy0, fy1 = min(p[1] for p in core), max(p[1] for p in core)
+        mx, my = 0.06 * (fx1 - fx0) + 60, 0.06 * (fy1 - fy0) + 60
+        focus = (f' data-focus="{max(0, fx0 - mx):.0f} {max(0, fy0 - my):.0f} '
+                 f'{min(width, fx1 + mx):.0f} {min(height, fy1 + my):.0f}"')
+    parts = [f'<svg width="{width:.0f}" height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}"{focus} '
              f'xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">',
              f'<rect x="0" y="0" width="{width:.0f}" height="{height:.0f}" fill="#FAFAF7"/>']
     # decorative terrain (forest, mountains, towns) on parchment: the very
@@ -3589,6 +3616,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in route)
         path = (f'<path d="{d}" stroke="#3A3A38" stroke-width="2" fill="none" '
                 f'stroke-dasharray="6,4" stroke-linecap="round" opacity="0.7"/>')
+        # a border that is only there for some destinations (a node with an
+        # "Alleen voor bestemming" key) shows like their roads: zoomed in,
+        # or zoomed out while one of them is switched on
+        info = border_data.get('info', {})
+        dest = info.get(seg['from'], {}).get('dest', set()) | info.get(seg['to'], {}).get('dest', set())
+        if dest:
+            path = zoom_wrap(path, 1, ov_cls(dest))
         # a border along a river is drawn over it, or the river hides it
         (river_border_svg_paths if id(seg) in river_borders else border_svg_paths).append(path)
 
@@ -4001,9 +4035,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             screen_poly = [(X(x), Y(y)) for x, y in poly]
             zl = seg_zoom[seg['edge_id']]
             n_parts, n_tags = len(parts), len(dist_tags)
-            colour = LOCAL_ROAD_COLOUR if is_local_road(seg['road']) else road_colours.get(road_key(seg['road']), '#888')
+            if is_ferry(seg['road']):
+                colour, dash = FERRY_COLOUR, f' stroke-dasharray="{FERRY_DASH}"'
+            else:
+                colour = LOCAL_ROAD_COLOUR if is_local_road(seg['road']) else road_colours.get(road_key(seg['road']), '#888')
+                dash = ' stroke-dasharray="3,5"' if is_local_road(seg['road']) else ''
             width_px = ROAD_WIDTH[hier]
-            dash = ' stroke-dasharray="3,5"' if is_local_road(seg['road']) else ''
 
             # 8. road points on this edge, drawn UNDER the road line so the
             # road overlays them (per user preference) - only the part that
@@ -4652,10 +4689,14 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
     const w = svg.width.baseVal.value, h = svg.height.baseVal.value;
     const ww = wrap.clientWidth, wh = wrap.clientHeight;
     if (!ww || !wh || !w || !h) return;
-    scale = Math.min(ww / w, wh / h) * 0.97;
-    minZoom = Math.min(0.15, scale);
-    panX = (ww - w * scale) / 2;
-    panY = (wh - h * scale) / 2;
+    minZoom = Math.min(0.15, Math.min(ww / w, wh / h) * 0.97);
+    // open on the core of the map (data-focus: x0 y0 x1 y1), not on the
+    // destinations that are only there when switched on
+    const f = (svg.getAttribute('data-focus') || '').split(' ').map(Number);
+    const [x0, y0, x1, y1] = f.length === 4 && f[2] > f[0] && f[3] > f[1] ? f : [0, 0, w, h];
+    scale = Math.min(ww / (x1 - x0), wh / (y1 - y0)) * 0.97;
+    panX = ww / 2 - (x0 + x1) / 2 * scale;
+    panY = wh / 2 - (y0 + y1) / 2 * scale;
     userMoved = false;
     apply();
   }}
@@ -4906,6 +4947,20 @@ MAP_DESTINATIONS = [
     dict(key='alpedhuez', label="Alpe d'Huez", sym='AH', start='Vught', to="Alpe d'Huez", default=False,
          via=['Metz-Nord', 'Les Échets'],                                               # A6, A46, A432
          alternatives=[["Metz-Nord", "Dijon (A31", "Bourg-en-Bresse", "Pont-d'Ain"]]),  # A39/A40/A42
+    dict(key='grandbois', label='Grand Bois', sym='GB', start='Vught', to='Grand Bois', default=False,
+         via=['Metz-Nord', 'Les Échets', 'Ternay']),                                    # A46 east of Lyon
+    # west of France: Antwerpen - E17 - Lille - A1 - Paris (A3/A86) - A10 - A71 - A20
+    dict(key='petitebrenne', label='La Petite Brenne', sym='PB', start='Vught', to='La Petite Brenne', default=False),
+    dict(key='rastignac', label='Rastignac', sym='Ra', start='Vught', to='Château de Rastignac', default=False),
+    dict(key='couderc', label='le Couderc', sym='LC', start='Vught', to='le Couderc', default=False),
+    dict(key='eglantiere', label="L'Eglantière", sym='LE', start='Vught', to="L'Eglantière", default=False),
+    # Italy: over the Gotthard (A2), or through the Fréjus tunnel (A43/A32) about as far
+    dict(key='betulle', label='Le Betulle', sym='LB', start='Vught', to='Le Betulle', default=False,
+         via=['Verzweigung Augst'],
+         alternatives=[["Metz-Nord", "Chambéry"]]),
+    # England: E40 to Calais, the ferry to Dover, M20/M26/M25
+    dict(key='brighton', label='Brighton Sun Club', sym='BS', start='Vught', to='Brighton Sun Club', default=False),
+    dict(key='southleigh', label='Southleigh Manor', sym='SM', start='Vught', to='Southleigh Manor', default=False),
 ]
 SKIPPED_DESTINATIONS = set()   # --skip-destination: keys left out of the build
 CORRIDOR_GLOW_COLOUR = "#FFC83D"

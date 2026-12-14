@@ -38,8 +38,10 @@ A git hook in `githooks/pre-commit` runs `mapmaking.py` before every commit on
 printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (4A0
 portrait, 168 × 238 cm, with every bridge, tunnel, fuel-station and
 point-of-interest name and brand logo readable; without the landscape layer).
-These two leave out the French destinations le Voconce and Alpe d'Huez
-(`--print-skip-destination voconce,alpedhuez`); **`holidays-complete.svg`** is
+These two focus on the Alps and leave out the destinations in France, Italy
+and England (le Voconce, Alpe d'Huez, Grand Bois, La Petite Brenne, Rastignac,
+le Couderc, L'Eglantière, Le Betulle, Brighton Sun Club and Southleigh Manor:
+`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,betulle,brighton,southleigh`); **`holidays-complete.svg`** is
 the same print map with every destination (`--print-svg-complete`). The page
 itself (`holidays.html`) always has every destination. The page links to all three under
 **Weergave → Downloaden**, and they are published at
@@ -153,7 +155,7 @@ seconds per route tab.
 | `--print-paper` | `A1` | Paper size of the print version: `4A0`, `2A0`, `A0`, `A1`, `A2` or `A3` |
 | `--print-orientation` | `landscape` | `landscape` or `portrait` |
 | `--print-canvas-scale` | `1.41` | How much more spread out the map is in the print version, with text and markers at the same size (see "Print version") |
-| `--print-skip-destination KEY[,KEY]` | none | Like `--skip-destination`, but only for `--print-svg`/`--print-pdf`; the page and `--print-svg-complete` keep these destinations. The pre-commit hook passes `voconce,alpedhuez` |
+| `--print-skip-destination KEY[,KEY]` | none | Like `--skip-destination`, but only for `--print-svg`/`--print-pdf`; the page and `--print-svg-complete` keep these destinations. The pre-commit hook passes the keys of the destinations in France, Italy and England |
 | `--print-svg-complete PATH` | off | Also write the print version with every destination as an SVG to `PATH` (the hook: `holidays-complete.svg`) |
 | `--skip-destination KEY[,KEY]` | none: the whole map | Leave these `MAP_DESTINATIONS` out of everything (Kaart, print version): their toggle and every road, junction, river, bridge, fuel station and city that only exists for them (see "Destinations only in the full map"). Can be repeated. The pre-commit hook does not use it (the page always has every destination) |
 | **Route tab** | | |
@@ -212,7 +214,9 @@ same name again only `RIVER_LABEL_REPEAT` further on.
 
 `MAP_DESTINATIONS` in `mapmaking.py` lists the destinations: Berwang and
 Serfaus (on when the page opens), and Val Gardena, Bad Bentheim, Soete Haert,
-Wirfttal, Coffee Ride, le Voconce and Alpe d'Huez (off). Each is a toggle in Weergave (and in the
+Wirfttal, Coffee Ride, le Voconce, Alpe d'Huez, Grand Bois, La Petite Brenne,
+Rastignac, le Couderc, L'Eglantière, Le Betulle, Brighton Sun Club and
+Southleigh Manor (off). Each is a toggle in Weergave (and in the
 map's own button panel). A destination's routes are its main route (the
 shortest one from Vught, through `via` in order: Serfaus via Lindau) and one
 route per chain in `alternatives`: the shortest route from Vught through that
@@ -235,14 +239,51 @@ the campsite. Its alternative goes through Lyon itself (A6/M6, the
 Fourvière tunnel, M7). Alpe d'Huez takes the A432, A43 and A48 to Grenoble,
 the A480, the N85/D1091 through the Romanche valley and the D211 with its 21
 hairpins. Its alternative leaves the A31 at Dijon for the A39, A40 and A42
-(Bourg-en-Bresse, Pont-d'Ain).
+(Bourg-en-Bresse, Pont-d'Ain). Grand Bois (the former naturist campsite
+Domaine du Grand Bois in Tupin-et-Semons, now Village Huttopia Pays de
+Condrieu, near Vienne) follows the A7 from Ternay past Vienne to the exit at
+Saint-Romain-en-Gal (signposted Ampuis/Condrieu), crosses the Rhône and climbs
+into the Pilat on the D386/D615.
+
+The four destinations in the west of France take the E17 from Antwerpen
+(Kennedytunnel, Gent, Kortrijk) to Rekkem, the A22 to Lille, the A1 to Le
+Blanc-Mesnil, the A3/A86 east around Paris to Wissous, the A10 to Saran
+(Orléans), the A71 to Vierzon and the A20. La Petite Brenne (naturist
+campsite in Luzeret, Indre) leaves the A20 at Argenton-sur-Creuse. The A20
+continues via Limoges to Brive-Nord, where the A89 goes west to La
+Bachellerie: Château de Rastignac is just off that exit, le Couderc (naturist
+campsite in Naussannes, near Bergerac) is reached over D roads through the
+Vézère valley (Montignac, Les Eyzies) to Le Buisson and along the Dordogne.
+L'Eglantière (naturist campsite in Aries-Espénan, Hautes-Pyrénées) stays on
+the A20 to Montauban, takes the A62 to Toulouse, the ring and N124 to
+L'Isle-Jourdain and the D634/D632 via Lombez.
+
+Le Betulle (naturist village in La Cassa, near Turin) goes to Basel, splits
+off the A3 at Verzweigung Augst onto the A2 over the Gotthard (Luzern,
+Chiasso), the A9/A8 to Milano-Pero, the A4 to Turin and the Tangenziale
+(A55) to Pianezza. The alternative, about as long, goes through France
+(Metz, Lyon, A43) to Chambéry, through the Fréjus tunnel and the A32.
+
+The two destinations in England leave the E17 at Zwijnaarde (Gent) for the
+E40 (A10, A18) to the border at Adinkerke and the A16 to the ferry port of
+Calais. The ferry to Dover (Road `Ferry Calais-Dover`) is drawn as a dashed
+blue line without a road number: any Segments Road starting with "Ferry" is a
+ferry. From Dover the A20, M20, M26 and M25 lead to Merstham. Brighton Sun Club
+(the naturist club on Sloop Lane, Scaynes Hill, West Sussex, closed in 2003)
+takes the M23 past Gatwick, the B2036 from Crawley to Balcombe and lanes via
+Ardingly. Southleigh
+Manor (naturist holiday club in St Columb Major, Cornwall) continues on the
+M25 to Thorpe, the M3, the A303 past Stonehenge, the M5 to Exeter and the A30
+to Highgate Hill.
 
 #### Destinations only in the full map
 
 Everything that exists only for some destinations has their keys in the
 `Alleen voor bestemming` column (comma-separated) of Segments, Junctions,
 Rivers, River Junctions, Points of Interest, City Labels and Border Nodes:
-the French roads have `voconce`, `alpedhuez` or both. `--skip-destination
+the French roads have `voconce`, `alpedhuez` or both, and so on for
+`grandbois`, `petitebrenne`, `rastignac`, `couderc`, `eglantiere`,
+`betulle`, `brighton` and `southleigh`. `--skip-destination
 voconce,alpedhuez` builds the map without them: it works on a copy of the
 workbook without the rows whose column lists only skipped keys, and without
 what depends on them (junctions no remaining segment reaches, Points on a
@@ -250,7 +291,8 @@ dropped segment, river, border and ridge segments with a dropped end,
 NaturalRegions rows of a dropped junction). Rows with an empty column are
 always kept. Without the option, the whole map is built. `--print-skip-destination`
 does the same for the print SVG/PDF only; the pre-commit hook uses it to keep
-the French destinations out of `holidays-kaart.svg`/`.pdf`, and writes them
+the destinations in France, Italy and England out (that map focuses on the
+Alps) of `holidays-kaart.svg`/`.pdf`, and writes them
 into `holidays-complete.svg` instead.
 
 A switched-on destination's routes have a translucent golden glow behind
@@ -571,6 +613,11 @@ stretches near a switched-on destination's visible roads show, and the rest
 appear together with their bridges as you zoom in. Their names follow the same
 rule. The print map shows every river and ridge.
 
+A country border with an `Alleen voor bestemming` key on one of its Border
+Nodes (BE/FR, FR/CH, CH/IT and FR/IT, which are only there for the
+destinations in the west of France, England and Italy) shows like a
+motorway: zoomed in, or zoomed out while one of those destinations is on.
+
 While zoomed out (below scale 0.3), the visible stretches carry big overview
 road numbers instead of the per-segment ones: upright, in the same pill
 style, and scaled by the page's script to `OVERVIEW_ROAD_FONT_PX` on screen
@@ -671,7 +718,10 @@ slide up as a sheet with large rows, and tapping outside the sheet closes it.
 The iPhone home bar and notch are kept clear. On a computer the tabs stay at
 the top, with Routes as a choice list and Weergave as a dropdown.
 
-**The map starts fully zoomed out and centred**, on every screen. The reset
+**The map starts zoomed out and centred** on its core, on every screen: the
+area of every junction without an `Alleen voor bestemming` key (the SVG's
+`data-focus` box), so the far-away destinations, off by default, don't shrink
+the view. You can zoom out further to see all of it. The reset
 button (↺) returns to that view. Turning the phone fits the map again, as
 long as you haven't zoomed or panned yet.
 
