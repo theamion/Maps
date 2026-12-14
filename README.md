@@ -37,7 +37,11 @@ A git hook in `githooks/pre-commit` runs `mapmaking.py` before every commit on
 `main` and adds the fresh `holidays.html` to that commit, together with the
 printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (4A0
 portrait, 168 × 238 cm, with every bridge, tunnel, fuel-station and
-point-of-interest name and brand logo readable; without the landscape layer). The page links to both under
+point-of-interest name and brand logo readable; without the landscape layer).
+These two leave out the French destinations le Voconce and Alpe d'Huez
+(`--print-skip-destination voconce,alpedhuez`); **`holidays-complete.svg`** is
+the same print map with every destination (`--print-svg-complete`). The page
+itself (`holidays.html`) always has every destination. The page links to all three under
 **Weergave → Downloaden**, and they are published at
 https://theamion.github.io/Maps/holidays-kaart.pdf and
 https://theamion.github.io/Maps/holidays-kaart.svg. The PDF records its own
@@ -149,7 +153,9 @@ seconds per route tab.
 | `--print-paper` | `A1` | Paper size of the print version: `4A0`, `2A0`, `A0`, `A1`, `A2` or `A3` |
 | `--print-orientation` | `landscape` | `landscape` or `portrait` |
 | `--print-canvas-scale` | `1.41` | How much more spread out the map is in the print version, with text and markers at the same size (see "Print version") |
-| `--skip-destination KEY[,KEY]` | none: the whole map | Leave these `MAP_DESTINATIONS` out of everything (Kaart, print version): their toggle and every road, junction, river, bridge, fuel station and city that only exists for them (see "Destinations only in the full map"). Can be repeated. The pre-commit hook always builds the whole map |
+| `--print-skip-destination KEY[,KEY]` | none | Like `--skip-destination`, but only for `--print-svg`/`--print-pdf`; the page and `--print-svg-complete` keep these destinations. The pre-commit hook passes `voconce,alpedhuez` |
+| `--print-svg-complete PATH` | off | Also write the print version with every destination as an SVG to `PATH` (the hook: `holidays-complete.svg`) |
+| `--skip-destination KEY[,KEY]` | none: the whole map | Leave these `MAP_DESTINATIONS` out of everything (Kaart, print version): their toggle and every road, junction, river, bridge, fuel station and city that only exists for them (see "Destinations only in the full map"). Can be repeated. The pre-commit hook does not use it (the page always has every destination) |
 | **Route tab** | | |
 | `--from` / `--to` | `Vught` / `ROUTE_TABS` | Start and end junction names |
 | `--via` | none | Comma-separated junctions the main route must pass, in order |
@@ -242,7 +248,10 @@ workbook without the rows whose column lists only skipped keys, and without
 what depends on them (junctions no remaining segment reaches, Points on a
 dropped segment, river, border and ridge segments with a dropped end,
 NaturalRegions rows of a dropped junction). Rows with an empty column are
-always kept. Without the option, the whole map is built.
+always kept. Without the option, the whole map is built. `--print-skip-destination`
+does the same for the print SVG/PDF only; the pre-commit hook uses it to keep
+the French destinations out of `holidays-kaart.svg`/`.pdf`, and writes them
+into `holidays-complete.svg` instead.
 
 A switched-on destination's routes have a translucent golden glow behind
 their roads: main routes stronger, alternatives lighter. The print version
@@ -552,6 +561,15 @@ counts as 1. A destination's main stretches stay visible at every zoom
 while it's on. Everything of a segment follows its visibility: the line, its
 fuel stations, bridges and tunnels with their names, and its distance tags.
 A junction stays visible as long as one of its roads is visible.
+
+Rivers and mountain ridges follow the roads they cross: each stretch of a
+river (or ridge) between two of its nodes is visible only while one of the
+bridges, tunnels, passes or border crossings it hangs on is visible. Those
+are the nearest such nodes along the chain from both of its ends, passing
+waypoints and confluences that lie on no road. So zoomed out, only the river
+stretches near a switched-on destination's visible roads show, and the rest
+appear together with their bridges as you zoom in. Their names follow the same
+rule. The print map shows every river and ridge.
 
 While zoomed out (below scale 0.3), the visible stretches carry big overview
 road numbers instead of the per-segment ones: upright, in the same pill

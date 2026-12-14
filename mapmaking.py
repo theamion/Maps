@@ -3131,6 +3131,48 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             junction_ov[jid] |= seg_ov[seg['edge_id']]
     overview_labels = assign_overview_labels([sg for sg in segments if seg_ov[sg['edge_id']]],
                                              seg_ov, polylines, X, Y)
+    point_edge = {p['id']: p['edge_id'] for p in points}
+
+    def chain_visibility(chain_segs):
+        """(from, to) -> (zoom stage, destination keys) for each stretch of a
+        river or ridge: shown only while a bridge/pass it hangs on is shown.
+        From both ends of the stretch, along the chain (through waypoints
+        and confluences that lie on no road), the nearest nodes on a road -
+        a bridge, tunnel or pass on a segment, or a border-crossing junction
+        - count; the stretch shows from the lowest of their zoom stages, and
+        zoomed out while one of their destinations is on. None: no such node
+        anywhere (always shown)."""
+        def node_vis(n):
+            e = point_edge.get(n)
+            if e in seg_zoom:
+                return seg_zoom[e], seg_ov[e]
+            if n in junction_zoom:
+                return junction_zoom[n], junction_ov[n]
+            return None
+        adj = defaultdict(set)
+        for sg in chain_segs:
+            adj[sg['from']].add(sg['to'])
+            adj[sg['to']].add(sg['from'])
+        out = {}
+        for sg in chain_segs:
+            found, seen = [], {sg['from'], sg['to']}
+            todo = [sg['from'], sg['to']]
+            while todo:
+                n = todo.pop(0)
+                v = node_vis(n)
+                if v:
+                    found.append(v)
+                    continue
+                for m in adj[n]:
+                    if m not in seen and {n, m} != {sg['from'], sg['to']}:
+                        seen.add(m)
+                        todo.append(m)
+            out[(sg['from'], sg['to'])] = ((min(v[0] for v in found), set().union(*(v[1] for v in found)))
+                                           if found else None)
+        return out
+
+    def vis_wrap(svg, vis):
+        return zoom_wrap(svg, vis[0], ov_cls(vis[1])) if vis else svg
 
     parts = [f'<svg width="{width:.0f}" height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}" '
              f'xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">',
@@ -3356,15 +3398,17 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             return [end] + inner if at_start else inner + [end]
         routed = [(seg, to_bar_end(to_bar_end(sampled, seg['from'], True), seg['to'], False))
                   for seg, sampled in routed]
+        river_vis = chain_visibility(river_data['segments'])
         for seg, sampled in routed:
+            vis = river_vis.get((seg['from'], seg['to']))
             river_sampled_polys.append(sampled)
             river_poly_by_ends[(seg['from'], seg['to'])] = sampled
             if seg.get('name'):
-                river_named_polys.append((seg['name'], sampled))
+                river_named_polys.append((seg['name'], sampled, vis))
             d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in sampled)
-            river_svg_paths.append(
+            river_svg_paths.append(vis_wrap(
                 f'<path d="{d}" stroke="#7FB8E0" stroke-width="3.5" '
-                f'fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>')
+                f'fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>', vis))
 
     # mountain ridges: like a river, a ridge may only be crossed by a road at
     # one of its own passes or tunnels (its nodes), and there it has to lie
@@ -3391,6 +3435,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         for poly in road_polylines_list:
             r_near.add(poly, margin=RIVER_CLEARANCE)
         r_sides, r_polys = {}, []
+        ridge_vis = chain_visibility(ridge_data['segments'])
         for seg in ridge_data['segments']:
             a, b = rpos.get(seg['from']), rpos.get(seg['to'])
             if not a or not b:
@@ -3416,7 +3461,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             r_polys.append(sampled)
             r_grid.add(sampled)
             if seg.get('name'):
-                ridge_named_polys.append((seg['name'], sampled))
+                ridge_named_polys.append((seg['name'], sampled, ridge_vis.get((seg['from'], seg['to']))))
             sp = [(X(x), Y(y)) for x, y in sampled]
             d = "M " + " L ".join(f"{x:.1f} {y:.1f}" for x, y in sp)
             # small teeth along one side, every RIDGE_TOOTH_STEP
@@ -3433,11 +3478,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                                  f'L {bx + ux * 1.6:.1f} {by + uy * 1.6:.1f}')
                     t += RIDGE_TOOTH_STEP
                 acc = (acc + L) % RIDGE_TOOTH_STEP
-            ridge_svg_paths.append(
+            ridge_svg_paths.append(vis_wrap(
                 f'<g class="ridge"><path d="{d}" stroke="{RIDGE_COLOUR}" stroke-width="1.8" fill="none" '
                 f'stroke-linecap="round" stroke-linejoin="round" opacity="0.8"/>'
                 f'<path d="{" ".join(teeth)}" stroke="{RIDGE_COLOUR}" stroke-width="1.1" fill="none" '
-                f'stroke-linejoin="round" opacity="0.8"/></g>')
+                f'stroke-linejoin="round" opacity="0.8"/></g>', ridge_vis.get((seg['from'], seg['to']))))
         river_sampled_polys_and_ridges = river_sampled_polys + r_polys
     else:
         river_sampled_polys_and_ridges = river_sampled_polys
@@ -3879,9 +3924,9 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     placed_names = defaultdict(list)
     f = MAP_RIVER_FONT
     # rivers in blue; mountain ridges the same way, in brown
-    named = [(n, p_, '#2F6FA8', 'river-label') for n, p_ in river_named_polys] + \
-            [(n, p_, RIDGE_LABEL_COLOUR, 'ridge-label') for n, p_ in ridge_named_polys]
-    for name, poly, label_colour, label_class in sorted(named, key=lambda np: -polyline_length(np[1])):
+    named = [(n, p_, '#2F6FA8', 'river-label', v) for n, p_, v in river_named_polys] + \
+            [(n, p_, RIDGE_LABEL_COLOUR, 'ridge-label', v) for n, p_, v in ridge_named_polys]
+    for name, poly, label_colour, label_class, vis in sorted(named, key=lambda np: -polyline_length(np[1])):
         sp = [(X(x), Y(y)) for x, y in poly]
         length = polyline_length(sp)
         w, h = text_width(name, f) * 1.15, f * 1.2
@@ -3905,11 +3950,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 for b in boxes:
                     placer.add_box(b, text=True)
                 placed_names[name].append((x, y))
-                river_label_svg.append(
+                river_label_svg.append(vis_wrap(
                     f'<text class="{label_class}" transform="translate({cx:.1f} {cy:.1f}) rotate({angle:.1f})" '
                     f'y="{f * 0.35:.1f}" text-anchor="middle" font-size="{f:g}" font-style="italic" '
                     f'letter-spacing="{f * 0.08:.2f}" fill="{label_colour}" stroke="#FAFAF7" stroke-width="{f * 0.3:.2f}" '
-                    f'stroke-linejoin="round" paint-order="stroke">{html_lib.escape(name)}</text>')
+                    f'stroke-linejoin="round" paint-order="stroke">{html_lib.escape(name)}</text>', vis))
                 break
 
     # the switched-on destinations' routes as a translucent glow behind
@@ -6892,6 +6937,12 @@ def main():
                          'junction, river, bridge, fuel station and city that only exists for them (rows '
                          f'whose "{DEST_ONLY_COLUMN}" column lists only skipped keys), e.g. '
                          '--skip-destination voconce,alpedhuez; by default the whole map is built')
+    mg.add_argument('--print-skip-destination', action='append', default=[], metavar='KEY[,KEY]',
+                    help='like --skip-destination, but only for --print-svg/--print-pdf: the page and '
+                         '--print-svg-complete still have these destinations')
+    mg.add_argument('--print-svg-complete', default=None, metavar='PATH',
+                    help='also write the print version with every destination (no --print-skip-destination) '
+                         'as an SVG to this path')
 
     rg = ap.add_argument_group('route tabs',
                                'without --to/--via/--branch/--route-title every route in ROUTE_TABS gets a tab; '
@@ -6919,12 +6970,16 @@ def main():
                     help='also write each route in ROUTE_SVGS as a standalone SVG (route-<from>-<to>.svg) '
                          'into this folder')
     args = ap.parse_args()
-    skip = {k.strip() for v in args.skip_destination for k in v.split(',') if k.strip()}
-    if skip:
-        unknown = skip - {d['key'] for d in MAP_DESTINATIONS}
+    def dest_keys(values, option):
+        keys = {k.strip() for v in values for k in v.split(',') if k.strip()}
+        unknown = keys - {d['key'] for d in MAP_DESTINATIONS}
         if unknown:
-            ap.error(f"--skip-destination: unknown key(s) {', '.join(sorted(unknown))}; "
+            ap.error(f"{option}: unknown key(s) {', '.join(sorted(unknown))}; "
                      f"known: {', '.join(d['key'] for d in MAP_DESTINATIONS)}")
+        return keys
+    skip = dest_keys(args.skip_destination, '--skip-destination')
+    print_skip = dest_keys(args.print_skip_destination, '--print-skip-destination') - skip
+    if skip:
         SKIPPED_DESTINATIONS.update(skip)
         args.xlsx = workbook_without_destinations(args.xlsx, skip)
 
@@ -6937,11 +6992,27 @@ def main():
     map_html, map_stats = build_map(xlsx_path=args.xlsx, title=args.map_title, tube_angles=tube_angles,
                                     tube_style_hierarchies=tube_style)
 
+    def print_version(extra_skip):
+        """the print SVG, without the destinations in extra_skip as well"""
+        saved = set(SKIPPED_DESTINATIONS)
+        SKIPPED_DESTINATIONS.update(extra_skip)
+        try:
+            return build_print_svg(
+                xlsx_path=workbook_without_destinations(args.xlsx, extra_skip) if extra_skip else args.xlsx,
+                title=args.map_title, tube_angles=tube_angles,
+                tube_style_hierarchies=tube_style, paper=args.print_paper, orientation=args.print_orientation,
+                text_scale=args.print_text_scale, canvas_scale=args.print_canvas_scale)[0]
+        finally:
+            SKIPPED_DESTINATIONS.clear()
+            SKIPPED_DESTINATIONS.update(saved)
+
+    complete_svg = None
+    if args.print_svg_complete:
+        complete_svg = print_version(set())
+        with open(args.print_svg_complete, 'w', encoding='utf-8') as f:
+            f.write(complete_svg)
     if args.print_svg or args.print_pdf:
-        print_svg, _print_stats = build_print_svg(
-            xlsx_path=args.xlsx, title=args.map_title, tube_angles=tube_angles,
-            tube_style_hierarchies=tube_style, paper=args.print_paper, orientation=args.print_orientation,
-            text_scale=args.print_text_scale, canvas_scale=args.print_canvas_scale)
+        print_svg = complete_svg if complete_svg is not None and not print_skip else print_version(print_skip)
         if args.print_svg:
             with open(args.print_svg, 'w', encoding='utf-8') as f:
                 f.write(print_svg)
@@ -6984,7 +7055,8 @@ def main():
     out_dir = os.path.dirname(os.path.abspath(args.output))
     downloads = []
     for label, path in [(f'Kaart als PDF ({args.print_paper})', args.print_pdf),
-                        ('Kaart als SVG', args.print_svg)] + route_svg_files:
+                        ('Kaart als SVG', args.print_svg),
+                        ('Complete kaart als SVG (alle bestemmingen)', args.print_svg_complete)] + route_svg_files:
         if path and os.path.dirname(os.path.abspath(path)) == out_dir:
             downloads.append((label, os.path.basename(path)))
     page = combine_pages(map_html, routes, map_tab='Kaart', page_title=args.map_title, downloads=downloads)
