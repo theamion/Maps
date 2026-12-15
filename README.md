@@ -286,8 +286,10 @@ at Montélimar-Sud for the D133/D541 via Grignan; Domaine d'Enriou stays on the
 A7 to Sénas, crosses to Pertuis on the D7N/D23/D561 through the Durance valley,
 takes the A51 to Saint-Paul-lez-Durance and the D952/D315/D11 to the Verdon.
 
-Le Betulle (naturist village in La Cassa, near Turin) goes to Basel, splits
-off the A3 at Verzweigung Augst onto the A2 over the Gotthard (Luzern,
+Le Betulle (naturist village in La Cassa, near Turin) goes via Koblenz, the
+A61 and Karlsruhe down the A5 past Freiburg to Basel (border crossing Weil am
+Rhein; the A2 meets the A3 from Basel/Saint-Louis in Kleinbasel), on to
+Verzweigung Augst and the A2 over the Gotthard (Luzern,
 Chiasso), the A9/A8 to Milano-Pero, the A4 to Turin and the Tangenziale
 (A55) to Pianezza. The alternative, about as long, goes through France
 (Metz, Lyon, A43) to Chambéry, through the Fréjus tunnel and the A32. A third
@@ -968,16 +970,23 @@ python3 osm_verify_junctions.py --output test.xlsx --cache test_cache.json --lim
 
 ### 1. osm_verify_junctions.py
 
-For each junction it tries three sources, in this order:
+For each junction it tries these sources, in this order:
 
 1. **Holidays.xlsx** (`MATCHED_HOLIDAYS_SOURCE`): an approximate name match
    against the `Database` sheet. Words such as Kreuz, Knooppunt and Dreieck are
    ignored when comparing.
 2. **OSM by name** (`MATCHED` / `MULTIPLE_CANDIDATES`): a
    `highway=motorway_junction` node with a matching name near the current
-   coordinate.
-3. **OSM road crossing** (`MATCHED_VIA_CROSSING`): the point where the roads in
-   `Roads meeting here` cross.
+   coordinate. Brackets in the name, such as `(A20/A62)`, are left out of the
+   search.
+3. **OSM exit number** (`MATCHED_VIA_EXIT_NUMBER`): an exit number in the name,
+   such as `Sénas (afrit 26)`, matched against the `ref` of a junction node
+   within 5 km. Many French exits have a number but no name in OSM.
+4. **OSM road crossing** (`MATCHED_VIA_CROSSING`): the point where the roads in
+   `Roads meeting here` cross. Roads that only join through slip roads never
+   cross, like the A20 ending on the A62 at Montauban. Their junction is the
+   midpoint of the two closest points of the roads, if those are at most 500 m
+   apart (`MATCHED_VIA_NEAREST_APPROACH`).
 
 If none of them finds anything, the status is `NOT_FOUND`. The results go into
 the **Junctions** tab as columns `OSM status`, `OSM naam`, `OSM node`,

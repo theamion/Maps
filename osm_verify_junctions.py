@@ -24,12 +24,19 @@ coordinate. For every junction, in order:
   2. OPENSTREETMAP BY NAME (status MATCHED) — search OSM for an actual
      `highway=motorway_junction` node whose name/ref plausibly matches,
      close to the coordinate you already have. If nothing matches:
-  3. OPENSTREETMAP BY ROAD CROSSING (status MATCHED_VIA_CROSSING) — read
+  3. OPENSTREETMAP BY EXIT NUMBER (status MATCHED_VIA_EXIT_NUMBER) — an
+     exit number in the name ('Sénas (afrit 26)') is looked up as the ref
+     of a junction node within 5 km; many exits have no name in OSM.
+  4. OPENSTREETMAP BY ROAD CROSSING (status MATCHED_VIA_CROSSING) — read
      the junction's "Roads meeting here" column (e.g. "A2, A27 (NL)"),
      fetch the real road geometry for those road numbers from OSM, and
-     compute the actual point where those roads cross.
+     compute the actual point where those roads cross. Roads that join
+     only through slip roads (the A20 ending on the A62 at Montauban)
+     never cross; their junction is the midpoint of the two closest
+     points of the roads, if at most 500 m apart (status
+     MATCHED_VIA_NEAREST_APPROACH).
 
-Only if none of the three find anything is a junction marked NOT_FOUND —
+Only if none of these find anything is a junction marked NOT_FOUND —
 it never falls back to a geocoded town/village centroid at any point.
 
 It only ADDS "OSM ..." columns to the Junctions tab (it never touches
@@ -218,8 +225,10 @@ def core_name(name):
 
 def name_candidates(raw_name):
     """A junction name can hide more than one usable search term
-    ('Feuchtwangen/Crailsheim', 'Kreuz Mönchengladbach-Nord')."""
-    parts = re.split(r"[/,]", raw_name)
+    ('Feuchtwangen/Crailsheim', 'Kreuz Mönchengladbach-Nord'). Road numbers
+    or notes in brackets ('Montauban (A20/A62)', 'Sénas (afrit 26)') are
+    not part of the place name and are dropped first."""
+    parts = re.split(r"[/,]", re.sub(r"\s*\([^)]*\)", "", raw_name))
     cands = []
     for p in parts:
         c = core_name(p)
@@ -231,6 +240,18 @@ def name_candidates(raw_name):
 
 
 ROAD_REF_RE = re.compile(r"\b([A-Z]{1,2}\d{1,3})\b")
+
+EXIT_NUMBER_RE = re.compile(
+    r"\b(?:afrit|afslag|exit|sortie|ausfahrt|anschlussstelle|uscita|junction)\s*(\d{1,3}[a-z]?)\b", re.I)
+EXIT_SEARCH_RADIUS_M = 5000
+
+
+def exit_number(raw_name):
+    """The exit number written in a junction name ('Sénas (afrit 26)' -> '26'),
+    or None. OSM tags it as the ref of the motorway_junction node, which
+    often has no name at all."""
+    m = EXIT_NUMBER_RE.search(raw_name)
+    return m.group(1) if m else None
 
 COUNTRY_WORD_TO_CODE = {
     "NL": "NL", "NETHERLANDS": "NL",
@@ -302,6 +323,7 @@ def find_road_crossing(roads_meeting_raw, default_country, cur_lat, cur_lon, loc
     if len(refs) < 2:
         return dict(status="NOT_FOUND", detail="minder dan 2 herkenbare wegnummers in 'Roads meeting here'")
 
+    last_ways = None
     for radius_m in radii_m:
         ways_by_ref = {}
         for token, country in refs:
@@ -311,6 +333,7 @@ def find_road_crossing(roads_meeting_raw, default_country, cur_lat, cur_lon, loc
 
         if len(ways_by_ref) < 2:
             continue
+        last_ways = (ways_by_ref, radius_m)
 
         candidates = []
         ref_list = list(ways_by_ref.keys())
@@ -338,8 +361,44 @@ def find_road_crossing(roads_meeting_raw, default_country, cur_lat, cur_lon, loc
                 distance_km=round(best[0], 3),
                 candidates_found=len(candidates), search_radius_km=radius_m / 1000,
             )
+    if last_ways:
+        near = nearest_approach(*last_ways, cur_lat, cur_lon)
+        if near:
+            return near
     return dict(status="NOT_FOUND",
                 detail=f"geen naam-match en geen wegkruising gevonden voor {refs}")
+
+
+NEAREST_APPROACH_MAX_KM = 0.5
+
+
+def nearest_approach(ways_by_ref, radius_m, cur_lat, cur_lon):
+    """Roads that join through slip roads (a motorway ending on another,
+    like the A20 on the A62 at Montauban) never cross. Their junction is
+    then taken as the midpoint of the two closest points of their OSM
+    lines, if those lie at most NEAREST_APPROACH_MAX_KM apart."""
+    best = None
+    refs = list(ways_by_ref)
+    for i in range(len(refs)):
+        for k in range(i + 1, len(refs)):
+            pts_a = [(p["lat"], p["lon"]) for w in ways_by_ref[refs[i]] for p in w["geometry"]]
+            pts_b = [(p["lat"], p["lon"]) for w in ways_by_ref[refs[k]] for p in w["geometry"]]
+            for a in pts_a:
+                for b in pts_b:
+                    d = haversine_km(a[0], a[1], b[0], b[1])
+                    if d <= NEAREST_APPROACH_MAX_KM and (best is None or d < best[0]):
+                        best = (d, a, b, refs[i], refs[k])
+    if not best:
+        return None
+    d, a, b, ref_a, ref_b = best
+    lat_c, lon_c = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+    return dict(
+        status="MATCHED_VIA_NEAREST_APPROACH",
+        osm_lat=lat_c, osm_lon=lon_c,
+        osm_name=f"aansluiting {ref_a} op {ref_b} ({round(d * 1000)} m tussen de wegen)",
+        distance_km=round(haversine_km(cur_lat, cur_lon, lat_c, lon_c), 3),
+        candidates_found=1, search_radius_km=radius_m / 1000,
+    )
 
 
 def verify_one(jid, name, roads_meeting, country, cur_lat, cur_lon, local, radii_m,
@@ -347,8 +406,10 @@ def verify_one(jid, name, roads_meeting, country, cur_lat, cur_lon, local, radii
     """1) Try the Holidays.xlsx source first (the map's own original,
     hand-curated data). 2) If that has no match, try increasing search
     radii until a name-matching motorway_junction node is found on OSM.
-    3) If nothing matches by name either, fall back to computing the real
-    geometric crossing of the roads recorded as meeting here. At every
+    3) An exit number in the name ('afrit 26') is matched against the
+    ref of nearby junction nodes. 4) Otherwise fall back to the real
+    geometric crossing of the roads recorded as meeting here, or, for
+    roads that join through slip roads, their nearest approach. At every
     step the result is a real, sourced coordinate — never a guessed
     town/village geocode."""
     holidays_match = match_holidays(name, cur_lat, cur_lon, holidays_index, holidays_fuzzy_threshold)
@@ -379,6 +440,23 @@ def verify_one(jid, name, roads_meeting, country, cur_lat, cur_lon, local, radii
             osm_name=best[4], distance_km=round(best[0], 3),
             candidates_found=len(scored), search_radius_km=radius_m / 1000,
         )
+    # no name match: an exit number from the name ('afrit 26') is looked up
+    # as the node's ref, only close by because exit numbers repeat per road
+    num = exit_number(name)
+    if num:
+        found = [el for el in local.junction_nodes_near(cur_lat, cur_lon, EXIT_SEARCH_RADIUS_M,
+                                                         "^" + re.escape(num) + "$")
+                 if el.get("tags", {}).get("ref", "").strip().lower() == num.lower()]
+        if found:
+            scored = sorted(((haversine_km(cur_lat, cur_lon, el["lat"], el["lon"]), el["id"], el)
+                             for el in found), key=lambda t: t[0])
+            d, _, el = scored[0]
+            return dict(
+                status="MATCHED_VIA_EXIT_NUMBER" if len(scored) == 1 else "MULTIPLE_CANDIDATES",
+                osm_node_id=el["id"], osm_lat=el["lat"], osm_lon=el["lon"],
+                osm_name="exit " + num, distance_km=round(d, 3),
+                candidates_found=len(scored), search_radius_km=EXIT_SEARCH_RADIUS_M / 1000,
+            )
     # no named motorway_junction found anywhere in range — fall back to the
     # real crossing point of the roads recorded as meeting here
     return find_road_crossing(roads_meeting, country, cur_lat, cur_lon, local, radii_m)
