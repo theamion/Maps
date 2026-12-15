@@ -942,6 +942,17 @@ machine, and the other mirrors are just as easy to overload. Instead
   downloaded (one file at a time, with a pause) and cached
 - with `--extracts-dir DIR` you use another directory; with `--no-download`
   regions without an extract are skipped instead of downloaded
+- refresh the extracts about every 6 months. When a script uses an extract
+  older than 182 days, it prints a warning, and so does the pre-commit hook.
+  `refresh` downloads only the outdated extracts again, one at a time. It
+  checks each download against Geofabrik's MD5 and rebuilds its cache. The old
+  extract stays in use until the new one is ready:
+
+  ```bash
+  python3 osm_local.py status           # age of every extract
+  python3 osm_local.py refresh          # download outdated extracts again and rebuild their caches
+  python3 osm_local.py refresh france --force   # one country, whatever its age
+  ```
 
 Results go into a JSON cache after every item, so you can stop with Ctrl+C and
 rerun the same command to continue. On a rerun:

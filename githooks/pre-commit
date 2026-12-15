@@ -13,6 +13,17 @@ branch=$(git symbolic-ref --short HEAD 2>/dev/null)
 [ "$branch" = "main" ] || exit 0
 
 root=$(git rev-parse --show-toplevel)
+
+# reminder: the local OpenStreetMap extracts are refreshed about every 6 months
+if [ -d "$root/osm_extracts" ]; then
+    stale=$(python3 "$root/osm_local.py" status --dir "$root/osm_extracts" 2>/dev/null | grep VERVERSEN)
+    if [ -n "$stale" ]; then
+        echo "pre-commit: LET OP, deze OSM-extracts zijn ouder dan 6 maanden:" >&2
+        echo "$stale" >&2
+        echo "pre-commit: ververs ze met: python3 osm_local.py refresh" >&2
+    fi
+fi
+
 echo "pre-commit: rebuilding holidays.html and the printable map (a few minutes) ..."
 if ! python3 "$root/mapmaking.py" --output "$root/holidays.html" \
         --print-svg "$root/holidays-kaart.svg" --print-pdf "$root/holidays-kaart.pdf" \

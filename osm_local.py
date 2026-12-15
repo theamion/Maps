@@ -45,6 +45,7 @@ import shutil
 import struct
 import sys
 import time
+import hashlib
 import urllib.request
 import zlib
 
@@ -56,6 +57,7 @@ DOWNLOAD_PAUSE_S = 5          # after every download: one file at a time, never 
 RING_KM = 10                  # how far from the centre neighbouring regions are looked up
 TILE_DEG = 0.5                # cache tile size
 CACHE_VERSION = 1
+MAX_AGE_DAYS = 182            # refresh the extracts about every 6 months (python3 osm_local.py refresh)
 # motorways and provincial/regional roads, with their ramps
 ROAD_CLASSES = {f"{c}{s}" for c in ("motorway", "trunk", "primary", "secondary") for s in ("", "_link")}
 KEEP_TAGS = ("highway", "ref", "int_ref", "name", "junction")
@@ -362,6 +364,7 @@ class GeofabrikLocal:
         self._ready = {}
         self._tiles = {}
         self.missing = set()
+        self._age_warned = set()
 
     # -- region index -------------------------------------------------------
     def _load_index(self):
@@ -476,7 +479,62 @@ class GeofabrikLocal:
             self.log(f"  wegencache '{rid}' opbouwen (eenmalig; minuten tot uren, afhankelijk van de grootte) ...")
             build_road_cache(pbf, cdir, self.log)
             self._files = None
+        age = self.extract_age_days(rid)
+        if age is not None and age > MAX_AGE_DAYS and rid not in self._age_warned:
+            self._age_warned.add(rid)
+            self.log(f"  LET OP: extract '{rid}' is {age:.0f} dagen oud (meer dan {MAX_AGE_DAYS}); "
+                     f"ververs met: python3 osm_local.py refresh")
         self._ready[rid] = True
+        return True
+
+    def extract_age_days(self, rid):
+        """Days since <rid>.osm.pbf was downloaded (its file time), or since
+        its cache was built when only the cache is left; None if neither."""
+        for path in (os.path.join(self.dir, f"{rid}.osm.pbf"),
+                     os.path.join(self.cache_dir(rid), "meta.json")):
+            if os.path.exists(path):
+                return (time.time() - os.path.getmtime(path)) / 86400
+        return None
+
+    def url_of(self, rid):
+        for _, r, url, _, _ in self._load_index():
+            if r == rid:
+                return url
+        return None
+
+    def refresh(self, rid, force=False):
+        """Download a fresh <rid>.osm.pbf when the local one is older than
+        MAX_AGE_DAYS (or force), check its MD5 and rebuild the road cache.
+        The old extract and cache stay in use until the new ones are ready."""
+        age = self.extract_age_days(rid)
+        if not force and age is not None and age <= MAX_AGE_DAYS:
+            self.log(f"{rid}: {age:.0f} dagen oud, nog actueel")
+            return False
+        url = self.url_of(rid)
+        if not url:
+            self.log(f"{rid}: niet in de Geofabrik-index")
+            return False
+        pbf = os.path.join(self.dir, f"{rid}.osm.pbf")
+        new = pbf + ".new"
+        self.log(f"{rid}: nieuwe extract downloaden ({url}) ...")
+        self._download(url, new)
+        self._download(url + ".md5", new + ".md5")
+        want = open(new + ".md5").read().split()[0]
+        h = hashlib.md5()
+        with open(new, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        if h.hexdigest() != want:
+            os.remove(new)
+            os.remove(new + ".md5")
+            self.log(f"{rid}: MD5 klopt niet, download weggegooid; oude extract blijft")
+            return False
+        os.replace(new, pbf)
+        os.replace(new + ".md5", os.path.join(self.dir, f"{rid}.md5"))
+        self.log(f"{rid}: wegencache opnieuw opbouwen ...")
+        build_road_cache(pbf, self.cache_dir(rid), self.log)
+        self._ready.pop(rid, None)
+        self._files = None
         return True
 
     def _tile_data(self, rid, ta, tb):
@@ -553,13 +611,34 @@ class GeofabrikLocal:
 
 
 def main(argv):
-    """python3 osm_local.py build [region-id ...] [--dir DIR]"""
+    """python3 osm_local.py build   [region-id ...] [--dir DIR]
+    python3 osm_local.py status  [--dir DIR]                  age of every local extract
+    python3 osm_local.py refresh [region-id ...] [--force] [--dir DIR]
+        download extracts older than MAX_AGE_DAYS again, one at a time,
+        and rebuild their road caches"""
     args = list(argv)
     d = DEFAULT_EXTRACTS_DIR
     if "--dir" in args:
         i = args.index("--dir")
         d = args[i + 1]
         del args[i:i + 2]
+    if args and args[0] in ("status", "refresh"):
+        force = "--force" in args
+        args = [a for a in args if a != "--force"]
+        loc = GeofabrikLocal(d, allow_download=True, log=lambda m: print(m, flush=True))
+        rids = args[1:] or sorted(f[:-len(".osm.pbf")] for f in os.listdir(d) if f.endswith(".osm.pbf"))
+        if args[0] == "status":
+            for rid in rids:
+                age = loc.extract_age_days(rid)
+                flag = "  VERVERSEN" if age is not None and age > MAX_AGE_DAYS else ""
+                print(f"{rid:15s} {age:6.0f} dagen{flag}" if age is not None else f"{rid:15s} ontbreekt")
+            return 0
+        idx = os.path.join(d, "index-v1.json")
+        if os.path.exists(idx) and (time.time() - os.path.getmtime(idx)) / 86400 > MAX_AGE_DAYS:
+            os.replace(idx, idx + ".old")
+        for rid in rids:
+            loc.refresh(rid, force=force)
+        return 0
     if not args or args[0] != "build":
         print(main.__doc__)
         return 1

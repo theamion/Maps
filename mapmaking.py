@@ -472,6 +472,7 @@ def load_pois(wb, junctions, seg_ends):
         t = ((lon * cos_lat - ax) * dx + (lat - ay) * dy) / ((dx * dx + dy * dy) or 1.0)
         pois.append(dict(name=str(name), category=row[idx['Category']] if 'Category' in idx else None,
                          notes=row[idx['Notes']] if 'Notes' in idx else None,
+                         dest=dest_keys_of(row[idx[DEST_ONLY_COLUMN]]) if DEST_ONLY_COLUMN in idx else set(),
                          edge_id=eid, frac=min(0.95, max(0.05, t))))
     return pois
 
@@ -691,6 +692,7 @@ def load_all(xlsx_path):
             'zoom': row[idx['Zoomniveau']] if 'Zoomniveau' in idx else None,
             'exit_from': parse_compass_direction(row[idx['Exit direction (From)']]) if 'Exit direction (From)' in idx else None,
             'exit_to': parse_compass_direction(row[idx['Exit direction (To)']]) if 'Exit direction (To)' in idx else None,
+            'dest': dest_keys_of(row[idx[DEST_ONLY_COLUMN]]) if DEST_ONLY_COLUMN in idx else set(),
         })
 
     return wb, junctions, roads, segments
@@ -722,6 +724,11 @@ def segment_zoom_level(seg):
         return max(1, int(z))
     base = (seg.get('road') or '').split('(')[0].split('/')[0].strip()
     return 1 if base[:1] in 'AS' and base[1:2].isdigit() else 2
+
+
+def dest_keys_of(value):
+    """The destination keys in an "Alleen voor bestemming" cell, as a set."""
+    return {k.strip() for k in str(value or '').split(',') if k.strip()}
 
 
 def zoom_wrap(svg, level, extra=''):
@@ -2704,7 +2711,8 @@ def load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat):
             bits = t.split(':')
             if len(bits) >= 2:
                 sides.append((bits[0], bits[1], float(bits[2]) if len(bits) > 2 else 5.0))
-        cities.append(dict(name=str(name), pos=city_schematic_pos(gx, gy, geo_pos, pos), sides=sides))
+        cities.append(dict(name=str(name), pos=city_schematic_pos(gx, gy, geo_pos, pos), sides=sides,
+                           dest=dest_keys_of(row[idx[DEST_ONLY_COLUMN]]) if DEST_ONLY_COLUMN in idx else set()))
     return cities
 
 
@@ -3320,6 +3328,30 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 for node in (segs_in[i]['from'], segs_in[i]['to']):
                     stack.extend(j for j in by_node[node] if j not in comp)
 
+        # A river's loose end (its source, its mouth or where it leaves the
+        # map: one stretch, no bridge, no junction) that ends up on the same
+        # side of a bridge's road as the river's other stretch at that bridge
+        # can't be reached under the bridge without crossing the road a second
+        # time. Such an end is mirrored across the road at the bridge.
+        def loose_end(n):
+            return len(by_node[n]) == 1 and n not in bridge_tangent and n not in junctions
+        for node, idx in by_node.items():
+            t = bridge_tangent.get(node)
+            if len(idx) != 2 or not t or t[0] == 'corner' or node not in river_pos:
+                continue
+            others = [segs_in[i]['to'] if segs_in[i]['from'] == node else segs_in[i]['from'] for i in idx]
+            if any(o not in river_pos for o in others):
+                continue
+            bx, by = river_pos[node]
+            sides_here = [t[0] * (river_pos[o][1] - by) - t[1] * (river_pos[o][0] - bx) for o in others]
+            loose = [o for o in others if loose_end(o)]
+            if sides_here[0] * sides_here[1] < 0 or not loose:
+                continue
+            o = loose[-1]
+            dx, dy = river_pos[o][0] - bx, river_pos[o][1] - by
+            along = dx * t[0] + dy * t[1]
+            river_pos[o] = (bx + 2 * along * t[0] - dx, by + 2 * along * t[1] - dy)
+
         # every junction as a small cross: a river may not run through a
         # junction (it would cross its roads there without a bridge)
         jr = 0.09
@@ -3740,6 +3772,21 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         left = (by - ay) * (x - ax) - (bx - ax) * (y - ay) > 0
         return 'L' if left != inside else 'R'
 
+    seg_dest = {sg['edge_id']: sg.get('dest', set()) for sg in segments}
+
+    def city_wrap(c, svg):
+        """A city that belongs to a destination's route - flagged itself, or
+        every road it is placed against (its 'Kant' column) only there for
+        some destination - shows exactly when those roads do: from their
+        lowest zoom stage, or zoomed out while one of their destinations
+        (or its own) is on. Other cities always show."""
+        edges = [eid for eid, _sd, _km in c.get('sides', []) if eid in seg_zoom]
+        if not c.get('dest') and not (edges and all(seg_dest.get(e) for e in edges)):
+            return svg
+        level = min((seg_zoom[e] for e in edges), default=1)
+        keys = set(c.get('dest', set())).union(*(seg_ov[e] for e in edges))
+        return zoom_wrap(svg, level, ov_cls(keys))
+
     ref_city_svg = []
     for c in cities or []:
         cx, cy = X(c['pos'][0]), Y(c['pos'][1])
@@ -3777,11 +3824,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             box, _leader = placer.place(cx, cy, w, h, 0, pref_side=1, clear=r_dot + 1)
             rot = None
         tf = f' transform="rotate({rot[0]} {cx:.1f} {cy:.1f})"' if rot else ''
-        ref_city_svg.append(
+        ref_city_svg.append(city_wrap(c,
             f'<g class="ref-city"><circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r_dot}" fill="#1A1A1A"/>'
             f'<text x="{box[0]:.1f}" y="{box[1] + f * BASELINE:.1f}"{tf} font-size="{f}" font-weight="700" '
             f'fill="#1A1A1A" stroke="#FAFAF7" stroke-width="{f * 0.28:.2f}" stroke-linejoin="round" '
-            f'paint-order="stroke">{html_lib.escape(c["name"], quote=False)}</text></g>')
+            f'paint-order="stroke">{html_lib.escape(c["name"], quote=False)}</text></g>'))
 
     via_by_edge = defaultdict(list)
     for p in points:
@@ -3889,9 +3936,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         r = MAP_POI_R
         box = (sx - r, sy - r, sx + r, sy + r)
         placer.add_box(box)
-        point_marks.append(dict(p=dict(name=poi['name']), sx=sx, sy=sy, ang=ang, cat='poi', side=1,
-                                box=box, reach=r + 0.8))
-        poi_star_svg.append(f'<g class="poi"><title>{poi_title(poi)}</title>{star_svg(sx, sy, r, "poi-star")}</g>')
+        point_marks.append(dict(p=dict(name=poi['name'], edge_id=poi['edge_id']), sx=sx, sy=sy, ang=ang,
+                                cat='poi', side=1, box=box, reach=r + 0.8))
+        # a POI shows exactly when its segment does
+        poi_star_svg.append(zoom_wrap(
+            f'<g class="poi"><title>{poi_title(poi)}</title>{star_svg(sx, sy, r, "poi-star")}</g>',
+            seg_zoom.get(poi['edge_id'], 0), ov_cls(seg_ov[poi['edge_id']])))
 
     point_label_svg = []
     point_leader_svg = []
@@ -6939,7 +6989,8 @@ def workbook_without_destinations(xlsx_path, keys):
     City Labels and Border Nodes), plus what hangs on them - junctions no
     longer on any segment, Points on a dropped segment, river and border
     segments with a dropped end, ridge segments with a dropped pass and
-    natural-region rows of a dropped junction."""
+    natural-region rows of a dropped junction, Points of Interest on a dropped
+    segment and City Labels placed only against dropped segments."""
     import tempfile
     keys = set(keys)
     wb = load_workbook(xlsx_path)
@@ -6987,7 +7038,13 @@ def workbook_without_destinations(xlsx_path, keys):
     drop('River Segments', lambda r, h: val(r, h, 'From ID') in river_gone_ends
          or val(r, h, 'To ID') in river_gone_ends)
     drop('Points of Interest', lambda r, h: only_skipped(r, h) or val(r, h, 'Segment') in seg_gone)
-    drop('City Labels', only_skipped)
+    def city_roads_gone(r, h):
+        """every road the city is placed against ('Kant': 'E0001:L:3.2 ...')
+        was dropped with its destination"""
+        edges = [t.split(':')[0] for t in str(val(r, h, 'Kant') or '').split()
+                 if t.split(':')[0] and not t.startswith('R~')]
+        return bool(edges) and all(e in seg_gone for e in edges)
+    drop('City Labels', lambda r, h: only_skipped(r, h) or city_roads_gone(r, h))
     bn_gone = drop('Border Nodes', lambda r, h: only_skipped(r, h) or val(r, h, 'LinkedJunctionID') in j_gone)
     drop('Border Segments', lambda r, h: val(r, h, 'FromBorderNodeID') in bn_gone
          or val(r, h, 'ToBorderNodeID') in bn_gone)
