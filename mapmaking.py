@@ -4291,7 +4291,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
 
 # ------------------------------------------------------------- generate ---
 
-def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_hierarchies=None, tube_angles=None,
+def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style_hierarchies=None, tube_angles=None,
                     landscape=True):
     """Shared setup for the geography-preserving map: projects junctions,
     builds roads/points/borders, and renders the SVG. Returns a dict
@@ -4522,7 +4522,7 @@ def split_text_halos(svg):
     return _HALO_TEXT.sub(split, svg)
 
 
-def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_hierarchies=None,
+def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style_hierarchies=None,
                      tube_angles=None, paper='A1', orientation='landscape', text_scale=PRINT_TEXT_SCALE,
                      canvas_scale=PRINT_CANVAS_SCALE):
     """Builds a standalone, fully-detailed print SVG of the geography-preserving
@@ -4591,7 +4591,7 @@ def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_s
     return print_svg, core['stats']
 
 
-def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_hierarchies=None, tube_angles=None):
+def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style_hierarchies=None, tube_angles=None):
     """Builds the geography-preserving, interactive map page. Returns (html, stats)."""
     core = _build_map_core(xlsx_path, title, tube_style_hierarchies, tube_angles)
     svg, legend_html, segments_geo_json = core['svg'], core['legend_html'], core['segments_geo_json']
@@ -4616,8 +4616,17 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
   #stage {{ transform-origin: 0 0; }}
   #controls {{ position:fixed; top:12px; right:12px; z-index:10; display:flex; flex-direction:column;
                align-items:flex-end; gap:6px; }}
-  #legendPanel {{ position:fixed; left:12px; bottom:12px; z-index:10; display:none; pointer-events:none; }}
+  #legendPanel {{ position:fixed; left:12px; bottom:44px; z-index:10; display:none; pointer-events:none; }}
   #legendPanel.visible {{ display:block; }}
+  body.phone #legendPanel {{ bottom:12px; }}
+  /* zoom level, bottom left: always on a computer; on a phone only while
+     zooming and for ZOOM_LABEL_HIDE_MS after */
+  #zoomLevel {{ position:fixed; left:12px; bottom:12px; z-index:11; pointer-events:none;
+                font:600 12px Arial, sans-serif; color:#333; background:rgba(255,255,255,0.88);
+                border:1px solid #bbb; border-radius:11px; padding:3px 9px;
+                font-variant-numeric:tabular-nums; transition:opacity 0.4s; }}
+  body.phone #zoomLevel {{ opacity:0; }}
+  body.phone #zoomLevel.zooming {{ opacity:1; transition:opacity 0.1s; }}
   #controlsPanel {{ display:none; flex-direction:column; gap:6px; }}
   #controlsPanel.open {{ display:flex; }}
   #controls button {{ width:44px; height:44px; font-size:20px; border:1px solid #999; background:white;
@@ -4685,6 +4694,7 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
   </div>
 </div>
 {legend_html}
+<div id="zoomLevel" aria-live="off"></div>
 <div id="wrap"><div id="stage" class="{stage_classes}">{svg}</div></div>
 <script>
 (function() {{
@@ -4713,6 +4723,25 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
   let minZoom = 0.15;        // lowered to the fit-everything scale by fitView()
   let userMoved = false;     // until the user zooms or pans, a resize re-fits
   let dragging = false, lastX = 0, lastY = 0;
+  // zoom level (bottom left): a phone shows it only while zooming
+  const zoomLevel = document.getElementById('zoomLevel');
+  const ZOOM_LABEL_HIDE_MS = 2000;
+  const phoneQuery = window.matchMedia('(max-width: 700px), (pointer: coarse) and (max-width: 1100px)');
+  const applyPhone = () => document.body.classList.toggle('phone', phoneQuery.matches);
+  if (phoneQuery.addEventListener) phoneQuery.addEventListener('change', applyPhone);
+  else phoneQuery.addListener(applyPhone);
+  applyPhone();
+  let shownScale = null, zoomHideTimer = null;
+  function showZoomLevel() {{
+    const pct = scale * 100;
+    zoomLevel.textContent = (pct < 10 ? pct.toFixed(1) : Math.round(pct)) + '%';
+    if (shownScale !== null && scale !== shownScale) {{
+      zoomLevel.classList.add('zooming');
+      clearTimeout(zoomHideTimer);
+      zoomHideTimer = setTimeout(() => zoomLevel.classList.remove('zooming'), ZOOM_LABEL_HIDE_MS);
+    }}
+    shownScale = scale;
+  }}
   // bridge/tunnel name toggle: 0 = off, 1 = on (name only), 2 = on + length
   const bridgeStates = ['bridges-off', 'bridges-on', 'bridges-full'];
   let bridgeState = 2;
@@ -4739,6 +4768,7 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Geographic Spine Map", tube_style_h
   function apply() {{
     stage.style.transform = `translate(${{panX}}px, ${{panY}}px) scale(${{scale}})`;
     updateLabelVisibility();
+    showZoomLevel();
   }}
 
   // the whole map, centred - the starting view and what reset returns to
@@ -7065,7 +7095,7 @@ def main():
     ap.add_argument('--output', default=DEFAULT_OUTPUT, help='output HTML file (overwritten)')
 
     mg = ap.add_argument_group('map tab')
-    mg.add_argument('--map-title', default='Geographic Spine Map')
+    mg.add_argument('--map-title', default='Holidays Schematic Map')
     mg.add_argument('--no-tube-primary', action='store_true',
                     help='disable London-Underground-style angle snapping for Primary roads (on by default)')
     mg.add_argument('--no-tube-secondary', action='store_true',

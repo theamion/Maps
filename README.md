@@ -150,7 +150,7 @@ seconds per route tab.
 | `--xlsx` | `junctions_topology_v6.xlsx` | Input workbook |
 | `--output` | `holidays.html` | Output HTML file (overwritten) |
 | **Kaart tab** | | |
-| `--map-title` | `Geographic Spine Map` | Page title |
+| `--map-title` | `Holidays Schematic Map` | Page title |
 | `--no-tube-primary` | off | Disable London-Underground-style angle snapping for Primary roads |
 | `--no-tube-secondary` | off | Disable angle snapping for Secondary roads |
 | `--tube-relaxed` | off | Allow a looser 16-angle set for tube-style bends (every 30°, plus the diagonals) instead of the strict Underground convention (multiples of 45° only) |
