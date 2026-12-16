@@ -37,6 +37,7 @@ A search circle near a region border also looks at the neighbouring
 region(s), sampled up to RING_KM from the centre, so a junction just
 across a border is still found.
 """
+import collections
 import json
 import math
 import os
@@ -57,6 +58,7 @@ DOWNLOAD_PAUSE_S = 5          # after every download: one file at a time, never 
 RING_KM = 10                  # how far from the centre neighbouring regions are looked up
 TILE_DEG = 0.5                # cache tile size
 CACHE_VERSION = 1
+MAX_TILES_IN_MEMORY = 16      # loaded cache tiles kept in memory (a big France tile is ~8 MB json, far more as objects)
 MAX_AGE_DAYS = 182            # refresh the extracts about every 6 months (python3 osm_local.py refresh)
 # motorways and provincial/regional roads, with their ramps
 ROAD_CLASSES = {f"{c}{s}" for c in ("motorway", "trunk", "primary", "secondary") for s in ("", "_link")}
@@ -331,6 +333,212 @@ def build_road_cache(pbf_path, cache_dir, log=print):
 # the local stand-in for the Overpass queries
 # --------------------------------------------------------------------------
 
+RIVER_TAGS = ("name", "name:nl", "name:en", "name:de", "name:fr", "name:it", "wikidata", "waterway")
+RIVER_KEEP_M = 150            # river lines: keep a point once it is this far from the last kept one
+
+
+def build_river_cache(pbf_path, out_path, log=print):
+    """Reads one extract into <region>.rivers.json: every waterway=river way
+    as [way id, tags, flat lat/lon list], thinned to a point every
+    RIVER_KEEP_M (the ends always kept), and every river relation
+    (type=waterway) as [relation id, tags, [[way id, role], ...]] - a
+    relation holds a river's whole course whatever its local names
+    (Zeeschelde, Hochrhein, Rhin). Written to out_path + '.part' and renamed
+    at the end."""
+    t0 = time.time()
+    ways, need, rels = {}, set(), []
+    nb = 0
+    for data in _blocks(pbf_path):
+        nb += 1
+        st, groups, gran, lato, lono = _parse_block(data)
+        if "river" not in set(st):
+            continue
+        for g in groups:
+            for f, v in _fields(g):
+                if f == 4:                                    # relation
+                    rid, keys, vals, roles, mids, types = 0, b"", b"", b"", b"", b""
+                    for k, w in _fields(v):
+                        if k == 1:
+                            rid = w
+                        elif k == 2:
+                            keys = w
+                        elif k == 3:
+                            vals = w
+                        elif k == 8:
+                            roles = w
+                        elif k == 9:
+                            mids = w
+                        elif k == 10:
+                            types = w
+                    tags = {st[a_]: st[b_] for a_, b_ in zip(_packed(keys), _packed(vals))}
+                    if tags.get("type") != "waterway" or tags.get("waterway") != "river":
+                        continue
+                    members = [[m, st[r_]] for m, r_, t_ in zip(_delta_zz(mids), _packed(roles), _packed(types))
+                               if t_ == 1]
+                    rels.append([rid, {k: v for k, v in tags.items() if k in RIVER_TAGS}, members])
+                    continue
+                if f != 3:
+                    continue
+                wid, keys, vals, refs = 0, b"", b"", b""
+                for k, w in _fields(v):
+                    if k == 1:
+                        wid = w
+                    elif k == 2:
+                        keys = w
+                    elif k == 3:
+                        vals = w
+                    elif k == 8:
+                        refs = w
+                kk, vv = _packed(keys), _packed(vals)
+                if not any(st[a_] == "waterway" and st[b_] == "river" for a_, b_ in zip(kk, vv)):
+                    continue
+                tags = {st[a_]: st[b_] for a_, b_ in zip(kk, vv) if st[a_] in RIVER_TAGS}
+                nds = _delta_zz(refs)
+                ways[wid] = (tags, nds)
+                need.update(nds)
+        if nb % 500 == 0:
+            log(f"  rivers pass 1 {os.path.basename(pbf_path)}: {nb} blocks, {len(ways)} ways, {time.time() - t0:.0f}s")
+    log(f"  rivers pass 1 {os.path.basename(pbf_path)}: {nb} blocks, {len(ways)} ways, "
+        f"{len(rels)} relations, {time.time() - t0:.0f}s")
+    coord = {}
+    nb2 = 0
+    for data in _blocks(pbf_path):
+        nb2 += 1
+        st, groups, gran, lato, lono = _parse_block(data)
+        for g in groups:
+            for f, v in _fields(g):
+                if f != 2:
+                    continue
+                d = dict((k, w) for k, w in _fields(v) if k in (1, 8, 9))
+                ids = _delta_zz(d[1])
+                hit = [n for n, x in enumerate(ids) if x in need]
+                if not hit:
+                    continue
+                lats, lons = _delta_zz(d[8]), _delta_zz(d[9])
+                for n in hit:
+                    coord[ids[n]] = (round((lato + gran * lats[n]) * 1e-9, 6),
+                                     round((lono + gran * lons[n]) * 1e-9, 6))
+        if nb2 % 500 == 0:
+            log(f"  rivers pass 2 {os.path.basename(pbf_path)}: {nb2}/{nb} blocks, "
+                f"{len(coord)}/{len(need)} coordinates, {time.time() - t0:.0f}s")
+    out = []
+    for wid, (tags, nds) in ways.items():
+        pts = [coord[n] for n in nds if n in coord]
+        if len(pts) < 2:
+            continue
+        kept = [pts[0]]
+        for q in pts[1:-1]:
+            if haversine_km(kept[-1][0], kept[-1][1], q[0], q[1]) * 1000 >= RIVER_KEEP_M:
+                kept.append(q)
+        kept.append(pts[-1])
+        out.append([wid, tags, [c for q in kept for c in q]])
+    tmp = out_path + ".part"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"version": CACHE_VERSION, "source": os.path.basename(pbf_path), "ways": out,
+                   "relations": rels}, fh,
+                  ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, out_path)
+    log(f"  rivers {os.path.basename(pbf_path)}: {len(out)} ways, {len(rels)} relations -> {out_path}, "
+        f"{time.time() - t0:.0f}s")
+
+
+POI_TAGS = ("name", "brand", "operator", "amenity", "highway", "ref", "int_ref", "bridge", "tunnel",
+            "bridge:name", "tunnel:name", "layer", "fuel:lpg", "shop", "opening_hours")
+
+
+def build_poi_cache(pbf_path, out_path, log=print):
+    """Everything needed to put fuel stations, bridges and tunnels along a
+    new route, into one json (written via .part):
+      "fuel":    amenity=fuel and highway=services/rest_area, as points
+                 (a way by the middle of its nodes), [id, tags, lat, lon]
+      "structs": bridge/tunnel ways of motorway .. secondary roads, as
+                 [id, tags, flat lat/lon list] (all their nodes)"""
+    t0 = time.time()
+    pts, ways_fuel, structs, need = [], {}, {}, set()
+    nb = 0
+    for data in _blocks(pbf_path):
+        nb += 1
+        st, groups, gran, lato, lono = _parse_block(data)
+        sset = set(st)
+        if not ({"fuel", "services", "rest_area", "bridge", "tunnel"} & sset):
+            continue
+        for g in groups:
+            for f, v in _fields(g):
+                if f == 2:                                   # dense nodes
+                    d = dict((k, w) for k, w in _fields(v) if k in (1, 8, 9, 10))
+                    if 10 not in d:
+                        continue
+                    kv = _packed(d[10])
+                    ids, lats, lons = _delta_zz(d[1]), _delta_zz(d[8]), _delta_zz(d[9])
+                    j = 0
+                    for n in range(len(ids)):
+                        tags = {}
+                        while kv[j] != 0:
+                            tags[st[kv[j]]] = st[kv[j + 1]]
+                            j += 2
+                        j += 1
+                        if tags.get("amenity") == "fuel" or tags.get("highway") in ("services", "rest_area"):
+                            pts.append([ids[n], {k: x for k, x in tags.items() if k in POI_TAGS},
+                                        round((lato + gran * lats[n]) * 1e-9, 7),
+                                        round((lono + gran * lons[n]) * 1e-9, 7)])
+                elif f == 3:                                 # way
+                    wid, keys, vals, refs = 0, b"", b"", b""
+                    for k, w in _fields(v):
+                        if k == 1:
+                            wid = w
+                        elif k == 2:
+                            keys = w
+                        elif k == 3:
+                            vals = w
+                        elif k == 8:
+                            refs = w
+                    tags = {st[a_]: st[b_] for a_, b_ in zip(_packed(keys), _packed(vals))}
+                    hw = tags.get("highway")
+                    if tags.get("amenity") == "fuel" or hw in ("services", "rest_area"):
+                        nds = _delta_zz(refs)
+                        ways_fuel[wid] = ({k: x for k, x in tags.items() if k in POI_TAGS}, nds)
+                        need.update(nds)
+                    elif hw in ROAD_CLASSES and (tags.get("bridge", "no") != "no" or tags.get("tunnel", "no") != "no"):
+                        nds = _delta_zz(refs)
+                        structs[wid] = ({k: x for k, x in tags.items() if k in POI_TAGS}, nds)
+                        need.update(nds)
+        if nb % 500 == 0:
+            log(f"  pois pass 1 {os.path.basename(pbf_path)}: {nb} blocks, {len(pts)} punten, "
+                f"{len(ways_fuel)} terreinen, {len(structs)} bruggen/tunnels, {time.time() - t0:.0f}s")
+    coord = {}
+    for data in _blocks(pbf_path):
+        st, groups, gran, lato, lono = _parse_block(data)
+        for g in groups:
+            for f, v in _fields(g):
+                if f != 2:
+                    continue
+                d = dict((k, w) for k, w in _fields(v) if k in (1, 8, 9))
+                ids = _delta_zz(d[1])
+                hit = [n for n, x in enumerate(ids) if x in need]
+                if not hit:
+                    continue
+                lats, lons = _delta_zz(d[8]), _delta_zz(d[9])
+                for n in hit:
+                    coord[ids[n]] = (round((lato + gran * lats[n]) * 1e-9, 7), round((lono + gran * lons[n]) * 1e-9, 7))
+    del need
+    for wid, (tags, nds) in ways_fuel.items():
+        cs = [coord[n] for n in nds if n in coord]
+        if cs:
+            pts.append([-wid, tags, round(sum(c[0] for c in cs) / len(cs), 7), round(sum(c[1] for c in cs) / len(cs), 7)])
+    out_structs = []
+    for wid, (tags, nds) in structs.items():
+        flat = [x for n in nds if n in coord for x in coord[n]]
+        if len(flat) >= 4:
+            out_structs.append([wid, tags, flat])
+    tmp = out_path + ".part"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"version": 1, "source": os.path.basename(pbf_path), "fuel": pts, "structs": out_structs},
+                  fh, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, out_path)
+    log(f"  pois {os.path.basename(pbf_path)}: {len(pts)} tank-/rustplaatsen, {len(out_structs)} bruggen/tunnels "
+        f"-> {out_path}, {time.time() - t0:.0f}s")
+
+
 def ref_variants(token, country):
     """Alternate ways OSM records the same road (same rules the scripts used
     for their Overpass queries): 'A3' also as 'A 3'; a German 'A3' also as
@@ -362,7 +570,7 @@ class GeofabrikLocal:
         self._files = None
         self._region_memo = {}
         self._ready = {}
-        self._tiles = {}
+        self._tiles = collections.OrderedDict()   # least recently used first, at most MAX_TILES_IN_MEMORY
         self.missing = set()
         self._age_warned = set()
 
@@ -549,6 +757,10 @@ class GeofabrikLocal:
                 w.append(poly)
                 w.append((min(la), min(lo), max(la), max(lo)))
             self._tiles[k] = data
+            while len(self._tiles) > MAX_TILES_IN_MEMORY:
+                self._tiles.popitem(last=False)
+        else:
+            self._tiles.move_to_end(k)
         return self._tiles[k]
 
     def _tiles_around(self, lat, lon, radius_m):
@@ -612,6 +824,8 @@ class GeofabrikLocal:
 
 def main(argv):
     """python3 osm_local.py build   [region-id ...] [--dir DIR]
+    python3 osm_local.py rivers  [region-id ...] [--dir DIR]  named rivers into <region>.rivers.json
+    python3 osm_local.py pois    [region-id ...] [--dir DIR]  fuel/services + road bridges/tunnels into <region>.pois.json
     python3 osm_local.py status  [--dir DIR]                  age of every local extract
     python3 osm_local.py refresh [region-id ...] [--force] [--dir DIR]
         download extracts older than MAX_AGE_DAYS again, one at a time,
@@ -622,6 +836,21 @@ def main(argv):
         i = args.index("--dir")
         d = args[i + 1]
         del args[i:i + 2]
+    if args and args[0] == "rivers":
+        rids = args[1:] or sorted(f[:-len(".osm.pbf")] for f in os.listdir(d) if f.endswith(".osm.pbf"))
+        for rid in rids:
+            out = os.path.join(d, f"{rid}.rivers.json")
+            if os.path.exists(out) and len(args) == 1:
+                print(f"{rid}: riviercache bestaat al, overgeslagen")
+                continue
+            build_river_cache(os.path.join(d, f"{rid}.osm.pbf"), out, lambda m: print(m, flush=True))
+        return 0
+    if args and args[0] == "pois":
+        rids = args[1:] or sorted(f[:-len(".osm.pbf")] for f in os.listdir(d) if f.endswith(".osm.pbf"))
+        for rid in rids:
+            build_poi_cache(os.path.join(d, f"{rid}.osm.pbf"), os.path.join(d, f"{rid}.pois.json"),
+                            lambda m: print(m, flush=True))
+        return 0
     if args and args[0] in ("status", "refresh"):
         force = "--force" in args
         args = [a for a in args if a != "--force"]

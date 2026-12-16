@@ -22,7 +22,7 @@ in the script's own folder, whichever directory you run it from.
 | `osm_verify_junctions.py` | Checks junction coordinates against Holidays.xlsx and OpenStreetMap |
 | `osm_segment_distances.py` | Checks segment distances against OSRM driving distances |
 | `osm_point_leg_distances.py` | Measures each fuel station's distance along its segment with OSRM → `OSM DistanceFromStart (km)` in the Points tab (used by the route diagram) |
-| `osm_local.py` | Answers the OpenStreetMap lookups of the two `osm_*` scripts above from local Geofabrik extracts (downloaded once into `osm_extracts/`) instead of a public Overpass server |
+| `osm_local.py` | Answers the OpenStreetMap lookups of the two `osm_*` scripts above from local Geofabrik extracts (downloaded once into `osm_extracts/`) instead of a public Overpass server. `python3 osm_local.py rivers [region...]` and `pois [region...]` build per-country caches of the rivers and of the fuel stations, services, bridges and tunnels, for completing rivers and surveying new routes |
 | `apply_osm_coords.py`, `apply_osm_distances.py` | Copy reviewed OSM results into `Latitude`/`Longitude` and `Distance (km)` |
 | `check_data_integrity.py` | Checks the workbook's cross-sheet references (segments, points, river and border chains, duplicate IDs) and warns about orphans |
 | `osm_junction_cache.json`, `osm_segment_cache.json`, `serways_cache.json` | Caches for the OSM/serways checks, so runs can resume |
@@ -43,8 +43,9 @@ These two focus on the Alps and leave out the destinations in France, Italy
 and England (le Voconce, Alpe d'Huez, Grand Bois, La Petite Brenne, Rastignac,
 le Couderc, L'Eglantière, Lac des Trois Vallées, Chaudeau, La Taillade, La Chamarade,
 Domaine d'Enriou, Le Betulle,
-Brighton Sun Club and Southleigh Manor:
-`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh`); **`holidays-complete.svg`** is
+Brighton Sun Club and Southleigh Manor) and the destinations Ho (Esbjerg),
+Rome and Berlin:
+`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,ho,roma,berlijn,berlijnborne`); **`holidays-complete.svg`** is
 the same print map with every destination (`--print-svg-complete`). The page
 itself (`holidays.html`) always has every destination. The page links to all three under
 **Weergave → Downloaden**, and they are published at
@@ -311,6 +312,23 @@ Manor (naturist holiday club in St Columb Major, Cornwall) continues on the
 M25 to Thorpe, the M3, the A303 past Stonehenge, the M5 to Exeter and the A30
 to Highgate Hill.
 
+Three destinations start in Borne. Ho Ferie- og Aktivitetscenter (`ho`, a
+holiday park with 90 holiday houses in Ho, the park nearest to Esbjerg) takes
+the A30 to the Lotter Kreuz, the A1 past Bremen to the Buchholzer Dreieck, the
+A261 and the A7 through the Elbtunnel and over the Rader Hochbrücke to the
+Danish border at Ellund/Frøslev, the E45 to Kolding and the E20 to Esbjerg.
+Rome (`roma`, Piazza Vidoni) goes through Switzerland like Le Betulle's
+Gotthard alternative (Basel, Luzern, Chiasso) to Milano-Pero, then the
+Tangenziale Ovest (A50) and the A1 past Piacenza, Bologna, Firenze and Orte.
+Berlin (Steigenberger Hotel Am Kanzleramt) has two keys: `berlijnborne` from
+Borne (A30 past Osnabrück, the A2 past Hannover and Magdeburg, the A10 and the
+AVUS), and `berlijn` from Vught, whose shortest way on the map joins it over
+Arnhem and the A30; the A2 from the Ruhr past Bielefeld is its alternative.
+Their bridges, tunnels and fuel stations come from the local OpenStreetMap
+extracts along the real route (OSRM): a fuel station only where an
+`amenity=fuel` belongs to a motorway services area, never a rest area without
+fuel or a station in a village next to the motorway.
+
 #### Destinations only in the full map
 
 Everything that exists only for some destinations has their keys in the
@@ -318,7 +336,8 @@ Everything that exists only for some destinations has their keys in the
 Rivers, River Junctions, Points of Interest, City Labels and Border Nodes:
 the French roads have `voconce`, `alpedhuez` or both, and so on for
 `grandbois`, `petitebrenne`, `rastignac`, `couderc`, `eglantiere`, `lectoure`,
-`chaudeau`, `taillade`, `chamarade`, `enriou`, `betulle`, `brighton` and `southleigh`. `--skip-destination
+`chaudeau`, `taillade`, `chamarade`, `enriou`, `betulle`, `brighton`, `southleigh`, `ho`, `roma`,
+`berlijn` and `berlijnborne`. `--skip-destination
 voconce,alpedhuez` builds the map without them: it works on a copy of the
 workbook without the rows whose column lists only skipped keys, and without
 what depends on them (junctions no remaining segment reaches, Points on a
@@ -397,6 +416,54 @@ road, not in the middle of the road: the river runs up to the bridge, under it
 (the bar) and on from the bar's other end.
 
 The build prints every river stretch that still breaks one of these rules.
+
+A river is drawn from anchor to anchor: its bridges, confluences, splits,
+source, mouth and border crossings. Its waypoints (River Junctions of Type
+`waypoint`, which follow the real course every 30 km or so) are left out when
+the map is drawn: between two bridges that follow each other along the river,
+the real river crosses no road, so one free line between them is right. A
+waypoint, placed between the junctions around it, can land on the wrong side
+of a schematic road and force a crossing or a long detour. For the same
+reason, a free river node (a confluence, source or mouth: on no road) whose
+straight line to a neighbouring anchor crosses a road is moved to the nearest
+spot from which none does. The build prints the nodes it moved.
+
+To inspect the stretches that still break a rule, set `MAPS_RIVER_DEBUG` to a
+file name: the build then writes every river node's place on the SVG and the
+messages to that file as JSON.
+
+A loose river end (a source, or a mouth at the map edge) that only one stretch
+reaches can land in a strange place relative to its neighbour, because it is
+placed like a city among the roads around it. When the drawn direction to its
+neighbour differs more than 45° from the real direction, or the drawn length is
+less than half or more than twice the real one (in map units), the end is
+placed at its neighbour's position plus the real geographic offset.
+
+#### Coast and seas
+
+The coast is drawn like a country border: Border Nodes of type `Coast` with a
+`CountrySet` such as `NL/zee`, and Border Segments whose `CountryPair` contains
+`zee`. The land lies on the left of each segment's From → To direction. A
+coast follows horizontal and vertical legs like a border, and is drawn as a
+double line: sand (`COAST_LAND_COLOUR`) on the land side, blue
+(`COAST_SEA_COLOUR`) on the water side. A coast node that is a river mouth is
+linked to its River Junction (`LinkedRiverJunctionID`), a ferry port to its
+junction (`LinkedJunctionID`); like a border crossing, the coast passes through
+them. Other coast nodes are placed like cities among the roads around them.
+`SEA_LABELS` puts the names of the seas (Noordzee, Het Kanaal, Golf van
+Biskaje, Middellandse Zee, ...) on a free spot near their position. A sea that
+only matters for some destinations shows only when one of them is switched on.
+
+#### Border crossings
+
+A border crossing is a circle split in two: one half has the colour of the road
+on one side, the other half the colour of the road on the other side. Where
+the workbook has the same road on both sides (a local road, or the far side is
+not on the map, such as Walserberg), the second half is a lighter tint of the
+same colour. A border crossing on a river that is not a road bridge or tunnel
+(a Border Node of type `Crossing` or `RiverIntersection` linked only to a River
+Junction, such as Tolkamer, Lobith and Lauterbourg) is split light blue /
+dark blue (`RIVER_BORDER_LIGHT`, `RIVER_BORDER_DARK`).
 
 ### Mountain passes and ridges (Kaart)
 

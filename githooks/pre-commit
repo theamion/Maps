@@ -28,7 +28,7 @@ echo "pre-commit: rebuilding holidays.html and the printable map (a few minutes)
 if ! python3 "$root/mapmaking.py" --output "$root/holidays.html" \
         --print-svg "$root/holidays-kaart.svg" --print-pdf "$root/holidays-kaart.pdf" \
         --print-paper 4A0 --print-orientation portrait --route-svg-dir "$root" \
-        --print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh \
+        --print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,ho,roma,berlijn,berlijnborne \
         --print-svg-complete "$root/holidays-complete.svg" > /dev/null; then
     echo "pre-commit: mapmaking.py failed, commit stopped (use --no-verify to commit without the page)." >&2
     exit 1

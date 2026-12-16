@@ -29,6 +29,7 @@ import colorsys
 import contextlib
 import hashlib
 import heapq
+import time
 import itertools
 import html as html_lib
 import json
@@ -1166,7 +1167,7 @@ def build_border_polylines(wb, pos, junctions, river_pos=None):
         node_info[bnid] = {
             'name': row[idx['Name']], 'type': row[idx['BorderNodeType']],
             'lat': row[idx.get('Latitude')], 'lon': row[idx.get('Longitude')],
-            'river': linked_r,
+            'river': linked_r, 'junction': linked_j,
             'dest': {k.strip() for k in str(row[idx[DEST_ONLY_COLUMN]] or '').split(',') if k.strip()}
                     if DEST_ONLY_COLUMN in idx else set(),
         }
@@ -1180,6 +1181,32 @@ def build_border_polylines(wb, pos, junctions, river_pos=None):
         if fbn and tbn:
             segs.append({'from': fbn, 'to': tbn, 'pair': row[idx['CountryPair']]})
     return node_pos, {'segments': segs, 'info': node_info}
+
+
+def merge_river_waypoints(segs, rj_type):
+    """River Segments (from, to, river) with every waypoint River Junction
+    that only links one stretch in to one stretch out of the same river
+    taken out: the two stretches become one, anchor to anchor."""
+    segs = list(segs)
+    while True:
+        ins, outs = defaultdict(list), defaultdict(list)
+        for i, (f, t, _r) in enumerate(segs):
+            outs[f].append(i)
+            ins[t].append(i)
+        merged = False
+        for n, typ in rj_type.items():
+            if typ != 'waypoint' or len(ins[n]) != 1 or len(outs[n]) != 1:
+                continue
+            i, j = ins[n][0], outs[n][0]
+            if i == j or segs[i][2] != segs[j][2]:
+                continue
+            segs[i] = (segs[i][0], segs[j][1], segs[i][2])
+            segs[j] = None
+            segs = [s_ for s_ in segs if s_ is not None]
+            merged = True
+            break
+        if not merged:
+            return segs
 
 
 def local_river_name(river, fid, tid, rj_latlon, point_by_id, junctions):
@@ -1977,6 +2004,10 @@ def junction_circle_svg(cx, cy, jtype, tier, colours_here=None):
             f'fill="white" stroke="#2C2C2A" stroke-width="{ow:.1f}"/>')
 
 
+RIVER_BORDER_LIGHT = "#A9D3F2"   # river border crossing: light-blue half
+RIVER_BORDER_DARK = "#1F5FA8"    # ... and dark-blue half
+
+
 def border_crossing_colours(jid, segments, road_colours):
     """Pick the two colours for a split border-crossing circle: the (up to)
     two distinct road colours actually touching this junction, ranked by
@@ -2035,10 +2066,26 @@ def debundle_junction_overlaps(segments, polylines, roads, tube_style_hierarchie
     for (_jid, ang), members in groups.items():
         if len(members) < 2:
             continue
-        members = sorted(members)
         n = len(members)
         rad = math.radians(ang)
         perp = (-math.sin(rad), math.cos(rad))
+
+        def turn(member):
+            # which way the line bends off the shared angle further on, as
+            # a signed angle (positive = towards +perp): judged on where it
+            # heads overall - its far end - seen from this junction
+            eid, end = member
+            poly = polylines[eid]
+            near, far = (poly[0], poly[-1]) if end == 'from' else (poly[-1], poly[0])
+            vx, vy = far[0] - near[0], far[1] - near[1]
+            along = vx*math.cos(rad) + vy*math.sin(rad)
+            across = vx*perp[0] + vy*perp[1]
+            return math.atan2(across, along)
+
+        # lanes in the order the lines fan out (om en om): the one bending
+        # most towards -perp takes the -perp lane, and so on, so two roads
+        # sharing an exit angle never cross each other just past the junction
+        members = sorted(members, key=lambda m: (turn(m), m))
         for i, (eid, end) in enumerate(members):
             lane = i - (n - 1) / 2
             if lane == 0:
@@ -2209,14 +2256,37 @@ def _point_seg_dist(p, a, b):
     return math.hypot(p[0]-a[0]-t*dx, p[1]-a[1]-t*dy)
 
 
+_BBOX_CACHE = {}
+
+
+def _poly_bbox(poly):
+    """(min x, max x, min y, max y) of a polyline, cached per line object
+    (the cache keeps the line alive, so its id can't be reused)"""
+    sig = (len(poly), tuple(poly[0]), tuple(poly[-1]))
+    hit = _BBOX_CACHE.get(id(poly))
+    if hit is not None and hit[0] is poly and hit[2] == sig:
+        return hit[1]
+    bb = (min(p[0] for p in poly), max(p[0] for p in poly), min(p[1] for p in poly), max(p[1] for p in poly))
+    _BBOX_CACHE[id(poly)] = (poly, bb, sig)
+    return bb
+
+
 def route_crossings(path, obstacles, ends, free=ROUTE_END_FREE):
     """How many times `path` crosses an obstacle polyline away from the
     route's own endpoints."""
     n = 0
+    # only the obstacles whose bounding box meets the path's
+    px0, px1 = min(p[0] for p in path), max(p[0] for p in path)
+    py0, py1 = min(p[1] for p in path), max(p[1] for p in path)
+    near = []
+    for poly in obstacles:
+        bb = _poly_bbox(poly)
+        if bb[0] <= px1 and bb[1] >= px0 and bb[2] <= py1 and bb[3] >= py0:
+            near.append(poly)
     for p1, p2 in zip(path, path[1:]):
         lo_x, hi_x = min(p1[0], p2[0]), max(p1[0], p2[0])
         lo_y, hi_y = min(p1[1], p2[1]), max(p1[1], p2[1])
-        for poly in obstacles:
+        for poly in near:
             for p3, p4 in zip(poly, poly[1:]):
                 if max(p3[0], p4[0]) < lo_x or min(p3[0], p4[0]) > hi_x \
                         or max(p3[1], p4[1]) < lo_y or min(p3[1], p4[1]) > hi_y:
@@ -2535,6 +2605,48 @@ def route_river(a, b, obstacles, grid, a_bridge=None, b_bridge=None, near_grid=N
         found = [_chaikin(pulled), pulled] + found
     # crossing no road first, then the sides
     return min(found, key=lambda p: (route_crossings(p, obstacles, ends), not sides_ok(p)))
+
+
+# the seas along the coast, by name: (name, latitude, longitude, destination
+# keys - shown only with these switched on, or zoomed in; none = always)
+SEA_LABELS = [
+    ('Noordzee', 52.9, 3.4, ()),
+    ('Het Kanaal', 50.25, -0.9, ('brighton', 'southleigh')),
+    ('Golf van Biskaje', 46.0, -2.6, ('couderc', 'eglantiere', 'lectoure', 'chaudeau', 'rastignac', 'petitebrenne')),
+    ('Middellandse Zee', 43.0, 5.6, ('chamarade', 'enriou', 'voconce')),
+    ('Ligurische Zee', 43.85, 8.9, ('betulle', 'roma')),
+    ('Tyrreense Zee', 42.2, 11.0, ('roma',)),
+    ('Adriatische Zee', 44.8, 13.2, ('betulle', 'roma')),
+    ('Waddenzee', 53.35, 5.6, ('ho',)),
+    ('Oostzee', 54.75, 10.6, ('ho',)),
+]
+COAST_LAND_COLOUR = "#D8C08A"   # the coast: sand on the land side...
+COAST_SEA_COLOUR = "#6FA8D6"    # ...blue on the water side
+COAST_LINE_WIDTH = 2.6
+COAST_LINE_OFFSET = 1.4         # each line this far (SVG units) from the coast's own line
+SEA_LABEL_COLOUR = "#3F7FB5"
+SEA_LABEL_FONT = 22
+
+
+def offset_polyline(pts, d):
+    """pts moved d to the right of their direction (SVG coordinates, y down:
+    'right' seen walking along the line), corners mitred"""
+    if len(pts) < 2:
+        return pts
+    normals = []
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+        L = math.hypot(x2 - x1, y2 - y1) or 1
+        normals.append((-(y2 - y1) / L, (x2 - x1) / L))
+    out = [(pts[0][0] + normals[0][0] * d, pts[0][1] + normals[0][1] * d)]
+    for i in range(1, len(pts) - 1):
+        (ax, ay), (bx, by) = normals[i - 1], normals[i]
+        mx, my = ax + bx, ay + by
+        k = mx * ax + my * ay
+        if abs(k) < 1e-6:
+            mx, my, k = ax, ay, 1.0
+        out.append((pts[i][0] + mx / k * d, pts[i][1] + my / k * d))
+    out.append((pts[-1][0] + normals[-1][0] * d, pts[-1][1] + normals[-1][1] * d))
+    return out
 
 
 def route_border(a, b, obstacles, borders, grid, first_try=None):
@@ -3112,7 +3224,8 @@ def build_legend_html():
 
 def render_map(junctions, segments, pos, roads, points, border_data, border_node_pos,
                 river_data=None, ambiguous_crossings=None, tube_style_hierarchies=None, pois=None,
-                regions=None, tube_angles=None, cities=None, terrain=None, destinations=None, ridge_data=None):
+                regions=None, tube_angles=None, cities=None, terrain=None, destinations=None, ridge_data=None,
+                seas=None):
     """Assembles the SVG following the render order in spec section 16:
     background, borders, rivers, local -> connector -> secondary -> primary
     roads, road points, normal junctions/exits, border crossings,
@@ -3165,12 +3278,14 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     def chain_visibility(chain_segs):
         """(from, to) -> (zoom stage, destination keys) for each stretch of a
         river or ridge: shown only while a bridge/pass it hangs on is shown.
-        From both ends of the stretch, along the chain (through waypoints
-        and confluences that lie on no road), the nearest nodes on a road -
-        a bridge, tunnel or pass on a segment, or a border-crossing junction
-        - count; the stretch shows from the lowest of their zoom stages, and
-        zoomed out while one of their destinations is on. None: no such node
-        anywhere (always shown)."""
+        From both ends of the stretch, along its own river (stretches with
+        the same 'river'; ridges have none and form one chain), through
+        waypoints and confluences that lie on no road, the nearest nodes on
+        a road - a bridge, tunnel or pass on a segment, or a border-crossing
+        junction - count; the stretch shows from the lowest of their zoom
+        stages, and zoomed out while one of their destinations is on. A river
+        with no such node anywhere (the Po, the Gironde) shows while one of
+        the rivers flowing into it does. None: always shown."""
         def node_vis(n):
             e = point_edge.get(n)
             if e in seg_zoom:
@@ -3178,12 +3293,50 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             if n in junction_zoom:
                 return junction_zoom[n], junction_ov[n]
             return None
-        adj = defaultdict(set)
+
+        def merge(vs):
+            vs = [v for v in vs if v]
+            return (min(v[0] for v in vs), set().union(*(v[1] for v in vs))) if vs else None
+        adj = defaultdict(set)          # (river, node) -> neighbours along that river
+        rivers_at = defaultdict(set)    # node -> rivers through it
         for sg in chain_segs:
-            adj[sg['from']].add(sg['to'])
-            adj[sg['to']].add(sg['from'])
+            r = sg.get('river')
+            adj[(r, sg['from'])].add(sg['to'])
+            adj[(r, sg['to'])].add(sg['from'])
+            rivers_at[sg['from']].add(r)
+            rivers_at[sg['to']].add(r)
+        # per river: all its road nodes together (for rivers fed by it)
+        own = defaultdict(list)
+        for sg in chain_segs:
+            for n in (sg['from'], sg['to']):
+                own[sg.get('river')].append(node_vis(n))
+        own = {r: merge(vs) for r, vs in own.items()}
+        touching = defaultdict(set)
+        for n, rs in rivers_at.items():
+            for r in rs:
+                touching[r] |= rs - {r}
+
+        def fed_by(r):
+            """a river without road nodes: what the rivers flowing into it
+            show with (and theirs, if they have none either)"""
+            seen, todo, found = {r}, [r], []
+            while todo:
+                for t in touching[todo.pop()]:
+                    if t in seen:
+                        continue
+                    seen.add(t)
+                    if own.get(t):
+                        found.append(own[t])
+                    else:
+                        todo.append(t)
+            return merge(found)
+
         out = {}
         for sg in chain_segs:
+            r = sg.get('river')
+            if not own.get(r):
+                out[(sg['from'], sg['to'])] = fed_by(r)
+                continue
             found, seen = [], {sg['from'], sg['to']}
             todo = [sg['from'], sg['to']]
             while todo:
@@ -3192,12 +3345,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 if v:
                     found.append(v)
                     continue
-                for m in adj[n]:
+                for m in adj[(r, n)]:
                     if m not in seen and {n, m} != {sg['from'], sg['to']}:
                         seen.add(m)
                         todo.append(m)
-            out[(sg['from'], sg['to'])] = ((min(v[0] for v in found), set().union(*(v[1] for v in found)))
-                                           if found else None)
+            out[(sg['from'], sg['to'])] = merge(found)
         return out
 
     def vis_wrap(svg, vis):
@@ -3367,6 +3519,46 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                           for line in ([(x - jr, y), (x + jr, y)], [(x, y - jr), (x, y + jr)])]
         river_obstacles = road_polylines_list + junction_marks
 
+        # a free river node (a confluence, split, source or mouth: on no
+        # road) is placed between the junctions around it, which on the
+        # schematic map can land it on the wrong side of a road. Between it
+        # and the anchors next to it along its rivers the real river crosses
+        # no road (every crossing is a bridge, and bridges are anchors), so
+        # when a straight line to such a neighbour crosses a road here, the
+        # node is moved to the nearest spot from which none does.
+        def free_node_crossings(p, n):
+            k = 0
+            for i in by_node[n]:
+                o = segs_in[i]['to'] if segs_in[i]['from'] == n else segs_in[i]['from']
+                q = river_pos.get(o)
+                if q is not None:
+                    k += route_crossings([p, q], river_obstacles, [p, q])
+            return k
+        moved = []
+        for n in sorted(by_node):
+            if n in bridge_tangent or n in junctions or n not in river_pos:
+                continue
+            p0 = river_pos[n]
+            if not free_node_crossings(p0, n):
+                continue
+            best = None
+            for ring in range(1, 16):
+                r = ring * ROUTE_CELL
+                steps = 8 * ring
+                for k in range(steps):
+                    a_ = 2 * math.pi * k / steps
+                    p = (p0[0] + r * math.cos(a_), p0[1] + r * math.sin(a_))
+                    if not free_node_crossings(p, n):
+                        best = p
+                        break
+                if best:
+                    break
+            if best:
+                river_pos[n] = best
+                moved.append(f"{n} {math.hypot(best[0] - p0[0], best[1] - p0[1]) * CANVAS_SCALE:.0f}px")
+        if moved:
+            print("river nodes moved off the wrong side of a road: " + ", ".join(moved), file=sys.stderr)
+
         def route_all(reverse_comps):
             grid = ObstacleGrid()
             for poly in river_obstacles:
@@ -3399,6 +3591,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                     for node in (segs_in[i]['from'], segs_in[i]['to']):
                         stack.extend(j for j in by_node[node] if j not in done)
             sides, routed, polys, bad = {}, [], [], defaultdict(list)
+            slow = []
+            t_all = time.perf_counter()
             for i in order:
                 seg = segs_in[i]
                 a, b = river_pos.get(seg['from']), river_pos.get(seg['to'])
@@ -3411,9 +3605,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 # rivers must never cross roads or EACH OTHER except where they
                 # actually meet (a bridge, or a shared River Junction endpoint -
                 # confluence or split), so each new river avoids every one drawn
+                t_seg = time.perf_counter()
                 sampled = route_river(a, b, river_obstacles + polys, grid,
                                       a_bridge=bridge_req(seg['from'], a), b_bridge=bridge_req(seg['to'], b),
                                       near_grid=near)
+                slow.append((time.perf_counter() - t_seg, seg['from'], seg['to']))
                 # what the rules couldn't prevent: a road crossed without a
                 # bridge, or a bridge the river doesn't cross its road at
                 n_cross = route_crossings(sampled, river_obstacles, [a, b])
@@ -3433,6 +3629,9 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                             bad[comp[i]].append(f"river {seg['from']} -> {seg['to']}: does not cross "
                                                 f"its road at {node}")
                 routed.append((seg, sampled)); polys.append(sampled); grid.add(sampled)
+            slow.sort(reverse=True)
+            print(f"rivers: {len(order)} stretches routed in {time.perf_counter() - t_all:.0f} s; slowest: "
+                  + ", ".join(f"{f}->{t} {d:.1f}s" for d, f, t in slow[:5]), file=sys.stderr, flush=True)
             return routed, bad, grid
 
         routed, bad, route_grid = route_all(set())
@@ -3440,6 +3639,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             routed2, bad2, grid2 = route_all(set(bad))
             if sum(map(len, bad2.values())) < sum(map(len, bad.values())):
                 routed, bad, route_grid = routed2, bad2, grid2
+        if os.environ.get('MAPS_RIVER_DEBUG'):
+            # for inspecting the stretches that break a rule: every river
+            # node's place on the SVG, and the messages
+            with open(os.environ['MAPS_RIVER_DEBUG'], 'w') as fh:
+                json.dump({'pos': {n: [round(X(x), 1), round(Y(y), 1)] for n, (x, y) in river_pos.items()},
+                           'bad': [m for msgs in bad.values() for m in msgs]}, fh)
         for msgs in bad.values():
             for m in msgs:
                 print(m, file=sys.stderr)
@@ -3565,6 +3770,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # endpoints (skip_near) are allowed to touch, e.g. a shared border-
     # crossing junction or tripoint two lines legitimately meet at.
     border_drawn_polys = []
+    is_coast = lambda seg: 'zee' in str(seg.get('pair') or '').lower()
     tripoint_ids = {bnid for bnid, info in border_data.get('info', {}).items() if info['type'] == 'Tripoint'}
 
     # Group every segment touching a tripoint by that tripoint, so all of
@@ -3653,6 +3859,15 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in route)
         path = (f'<path d="{d}" stroke="#3A3A38" stroke-width="2" fill="none" '
                 f'stroke-dasharray="6,4" stroke-linecap="round" opacity="0.7"/>')
+        if is_coast(seg):
+            # the coast: a double line, sand on the land side (left of the
+            # segment's direction) and blue on the water side
+            screen = [(X(x), Y(y)) for x, y in route]
+            path = ''.join(
+                f'<path d="M {" L ".join(f"{x:.1f} {y:.1f}" for x, y in offset_polyline(screen, off))}" '
+                f'stroke="{col}" stroke-width="{COAST_LINE_WIDTH}" fill="none" stroke-linejoin="miter" '
+                f'stroke-linecap="butt"/>'
+                for off, col in ((-COAST_LINE_OFFSET, COAST_LAND_COLOUR), (COAST_LINE_OFFSET, COAST_SEA_COLOUR)))
         # a border that is only there for some destinations (a node with an
         # "Alleen voor bestemming" key) shows like their roads: zoomed in,
         # or zoomed out while one of them is switched on
@@ -3788,6 +4003,28 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         return zoom_wrap(svg, level, ov_cls(keys))
 
     ref_city_svg = []
+    # sea names: italic, blue, in the open water (where the label placer finds room)
+    for sea in seas or []:
+        sx, sy = X(sea['pos'][0]), Y(sea['pos'][1])
+        f = SEA_LABEL_FONT
+        w, h = text_width(sea['name'], f), f * LINE_HEIGHT
+        box = None
+        for d in range(0, 401, 10):
+            for a in range(0, 360, 30 if d else 360):
+                x0 = sx + d * math.cos(math.radians(a)) - w / 2
+                y0 = sy + d * math.sin(math.radians(a)) - h / 2
+                b = (x0, y0, x0 + w, y0 + h)
+                if not placer._hits_line(b) and not placer._hits_box(b, None):
+                    box = b
+                    break
+            if box:
+                break
+        box = box or (sx - w / 2, sy - h / 2, sx + w / 2, sy + h / 2)
+        placer.add_box(box)
+        svg = (f'<text x="{box[0]:.1f}" y="{box[1] + f * BASELINE:.1f}" font-size="{f}" font-style="italic" '
+               f'letter-spacing="2" fill="{SEA_LABEL_COLOUR}" stroke="#FAFAF7" stroke-width="{f * 0.2:.2f}" '
+               f'stroke-linejoin="round" paint-order="stroke">{html_lib.escape(sea["name"], quote=False)}</text>')
+        ref_city_svg.append(zoom_wrap(svg, 1, ov_cls(sea['dest'])) if sea['dest'] else svg)
     for c in cities or []:
         cx, cy = X(c['pos'][0]), Y(c['pos'][1])
         r_dot, gap = REF_CITY_DOT_R, 2.5
@@ -3950,6 +4187,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         p, cat = pm['p'], pm['cat']
         if not p['name']:
             continue
+        # a point's name shows exactly when its marker does: the marker's
+        # declutter tier (tier 0 and markers without a tier: always)
+        tier = marker_tier.get(p.get('id'))
+        name_class = f'point-label marker-tier-{tier}' if tier is not None else 'point-label'
         display_name = p['name'] + pm.get('name_suffix', '')
         lines = [(display_name, POINT_FONT, '#4A4A47', '')]
         badge_entries = pm.get('badges', []) if cat in ('tankstation', 'autohof') else []
@@ -3957,18 +4198,18 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             group_class = 'poi'
             lines = [(display_name, MAP_POI_FONT, POI_TEXT, 'poi-name')]
         elif cat == 'pas':
-            group_class = 'zoom-point-label'
+            group_class = name_class
             lines = [(display_name, POINT_FONT, RIDGE_LABEL_COLOUR, '')]
             sub = ' · '.join(([f"{p['ele_m']} m"] if p.get('ele_m') else [])
                              + (['alleen zomer'] if p.get('summer_only') else []))
             if sub:
                 lines.append((sub, POINT_SUB_FONT, RIDGE_LABEL_COLOUR, ''))
         elif cat in BAR_CATEGORIES:
-            group_class = 'zoom-point-label bridge-label'
+            group_class = f'{name_class} bridge-label'
             if p.get('length_m'):
                 lines.append((f"{p['length_m']:.0f}m", POINT_SUB_FONT, '#7A7A76', 'bridge-length-label'))
         else:
-            group_class = 'zoom-point-label'
+            group_class = name_class
         # brand badges (if any) are reserved as extra height/width below the
         # name line, but rendered as their own icon tiles (own zoom gate),
         # not as a text line through label_block_svg
@@ -4236,6 +4477,18 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}"{tf} font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
         parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 1), ov_cls(junction_ov[jid]))]
 
+    # a border crossing on a river (the border meets or follows the river,
+    # no road bridge or tunnel of its own): the same split circle, light
+    # and dark blue for the water on either side
+    for bnid, info in border_data.get('info', {}).items():
+        a = border_node_pos.get(bnid)
+        if (not a or not info.get('river') or info.get('junction')
+                or info['type'] not in ('Crossing', 'RiverIntersection')):
+            continue
+        svg_c = junction_circle_svg(X(a[0]), Y(a[1]), 'BorderCrossing', 'Medium',
+                                    (RIVER_BORDER_LIGHT, RIVER_BORDER_DARK))
+        parts.append(zoom_wrap(svg_c, 1, ov_cls(info['dest'])) if info.get('dest') else svg_c)
+
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'Tripoint':
             continue
@@ -4328,11 +4581,13 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
         rj_header = [c.value for c in wsrj[1]]
         ridx = {h: i for i, h in enumerate(rj_header)}
         rj_latlon = {}
+        rj_type = {}
         for row in wsrj.iter_rows(min_row=2, values_only=True):
             rid = row[ridx.get('River Junction ID', 0)]
             lat, lon = row[ridx.get('Latitude')], row[ridx.get('Longitude')]
             if rid and lat is not None:
                 rj_latlon[rid] = (lat, lon)
+                rj_type[rid] = str(row[ridx.get('Type')] or '').strip().lower() if 'Type' in ridx else ''
                 x = (lon - centre_lon) * cos_lat * UNIT_PER_DEGREE
                 y = (centre_lat - lat) * UNIT_PER_DEGREE
                 # between the junctions around it, like a city: a river
@@ -4363,6 +4618,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
         # tankstation called "Mosel") must fail the build loudly, not draw
         # a silently wrong detour or get silently skipped.
         bad_rows = []
+        raw_river_segs = []
         for row in wsrs.iter_rows(min_row=2, values_only=True):
             fid, tid = row[sidx.get('From ID', 0)], row[sidx.get('To ID', 2)]
             river = row[sidx.get('River')]
@@ -4385,11 +4641,57 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
                     # (the Drechttunnel under the Oude Maas)
                     bad_rows.append(f"  {fid} -> {tid} ({river}): {node_id} \"{pt['name']}\" "
                                      f"has Category \"{pt['category']}\", not \"brug (rivier)\" or \"tunnel\"")
-            river_segs.append({'from': fid, 'to': tid,
-                               'name': local_river_name(river, fid, tid, rj_latlon, point_by_id, junctions)})
+            raw_river_segs.append((fid, tid, river))
         if bad_rows:
             raise SystemExit("River Segments references point(s) that aren't river bridges "
                               "or River Junctions:\n" + "\n".join(bad_rows))
+        # a river is drawn from anchor to anchor - its bridges, confluences,
+        # splits, source, mouth, border crossings - never through its
+        # waypoints: between two bridges that follow each other along the
+        # river it really crosses no road, so one free line between them
+        # is right, where a waypoint (placed between the junctions around
+        # it) can sit on the wrong side of a schematic road and force a
+        # crossing or a long detour
+        for fid, tid, river in merge_river_waypoints(raw_river_segs, rj_type):
+            river_segs.append({'from': fid, 'to': tid, 'river': river,
+                               'name': local_river_name(river, fid, tid, rj_latlon, point_by_id, junctions)})
+        # a river's loose end (its source, or where it leaves the map) far
+        # outside the road network: placed between the junctions around it,
+        # it can end up in a direction that has nothing to do with the real
+        # one (the Dora Baltea's source under the A32 instead of north of
+        # Torino). Such an end is put where the real river goes from the
+        # anchor next to it: that anchor's place plus the real offset.
+        def geo_xy(n):
+            if n in rj_latlon:
+                lat, lon = rj_latlon[n]
+            elif n in point_by_id:
+                lat, lon = point_by_id[n]['lat'], point_by_id[n]['lon']
+            elif n in junctions:
+                lat, lon = junctions[n]['lat'], junctions[n]['lon']
+            else:
+                return None
+            if lat is None or lon is None:
+                return None
+            return ((lon - centre_lon) * cos_lat * UNIT_PER_DEGREE, (centre_lat - lat) * UNIT_PER_DEGREE)
+        seg_count = defaultdict(int)
+        for sg in river_segs:
+            seg_count[sg['from']] += 1
+            seg_count[sg['to']] += 1
+        for sg in river_segs:
+            for end, nbr in ((sg['from'], sg['to']), (sg['to'], sg['from'])):
+                if rj_type.get(end) != 'end' or seg_count[end] != 1 or nbr not in river_pos or end not in river_pos:
+                    continue
+                ge, gn = geo_xy(end), geo_xy(nbr)
+                if not ge or not gn:
+                    continue
+                gvx, gvy = ge[0] - gn[0], ge[1] - gn[1]
+                svx, svy = river_pos[end][0] - river_pos[nbr][0], river_pos[end][1] - river_pos[nbr][1]
+                gl, sl = math.hypot(gvx, gvy), math.hypot(svx, svy)
+                if gl < 1e-6:
+                    continue
+                turn = abs(math.degrees(math.atan2(gvx * svy - gvy * svx, gvx * svx + gvy * svy))) if sl > 1e-6 else 180
+                if turn > 45 or not (0.5 <= sl / gl <= 2.0):
+                    river_pos[end] = (river_pos[nbr][0] + gvx, river_pos[nbr][1] + gvy)
 
     # mountain ridges: chains like the rivers, through Ridge Nodes (where a
     # ridge begins, ends or bends) and the passes and tunnels roads cross
@@ -4436,7 +4738,10 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
             if border_node_pos.get(bnid) is None and info['lat'] is not None:
                 x = (info['lon'] - centre_lon) * cos_lat * UNIT_PER_DEGREE
                 y = (centre_lat - info['lat']) * UNIT_PER_DEGREE
-                border_node_pos[bnid] = (x, y)
+                # a coast node keeps its place relative to the roads around it,
+                # like a city; a tripoint (in the mountains) its own position
+                border_node_pos[bnid] = (city_schematic_pos(x, y, geo_pos, pos)
+                                         if info['type'] == 'Coast' else (x, y))
 
     ambiguous = []
     destinations = destination_routes(xlsx_path)
@@ -4446,6 +4751,10 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
         ridge_data={'segments': ridge_segs, 'pos': ridge_pos} if ridge_segs else None,
         ambiguous_crossings=ambiguous, tube_style_hierarchies=tube_style_hierarchies, pois=pois,
         regions=regions, tube_angles=tube_angles, cities=cities, terrain=terrain, destinations=destinations,
+        seas=[dict(name=n, dest=set(d),
+                   pos=city_schematic_pos((lon - centre_lon) * cos_lat * UNIT_PER_DEGREE,
+                                          (centre_lat - lat) * UNIT_PER_DEGREE, geo_pos, pos))
+              for n, lat, lon, d in SEA_LABELS if not set(d) or not set(d) <= SKIPPED_DESTINATIONS],
     )
     segments_geo_json = json.dumps(segments_geo)
     legend_html = build_legend_html()
@@ -4469,7 +4778,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
 # levels - everything that would ever be shown on screen should be on the page.
 PAPER_SIZES_MM = {'4A0': (1682, 2378), '2A0': (1189, 1682), 'A0': (841, 1189), 'A1': (594, 841), 'A2': (420, 594), 'A3': (297, 420)}
 PRINT_FORCE_VISIBLE_CSS = (
-    '.zoom-point-label, .brand-badge, .poi, .bridge-label,'
+    '.point-label, .brand-badge, .poi, .bridge-label,'
     ' .marker-tier-1, .marker-tier-2, .marker-tier-3, .marker-tier-4 { display: block; }'
     ' .bridge-length-label { display: block; }'
     ' .overview-label { display: none; }'
@@ -4635,10 +4944,8 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
   #controls button.active {{ background:#2C6BD1; color:white; }}
   #controlsToggle.open {{ background:#2C6BD1; color:white; }}
   #gpsMarker {{ display:none; }}
-  /* point (tankstation/bridge) names only appear once zoomed in far enough -
-     toggled by JS adding/removing 'labels-visible' on #stage */
-  .zoom-point-label {{ display:none; }}
-  #stage.labels-visible .zoom-point-label {{ display:block; }}
+  /* point names (.point-label) show exactly when their marker does: they
+     carry the marker's tier class (see the marker tiers below) */
   /* brand badges (fuel + fast-food/coffee chains): a further zoom stage
      past the point names above, toggled by 'badges-visible' on #stage */
   .brand-badge {{ display:none; }}
@@ -4652,11 +4959,10 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
   #stage.mt2 .marker-tier-2 {{ display:block; }}
   #stage.mt3 .marker-tier-3 {{ display:block; }}
   #stage.mt4 .marker-tier-4 {{ display:block; }}
-  /* bridge/tunnel names have their own 3-state toggle (off/on/on+length),
-     independent of the zoom-based fuel-station names above */
-  #stage.labels-visible.bridges-off .bridge-label {{ display:none; }}
-  #stage.labels-visible.bridges-off .bridge-length-label {{ display:none; }}
-  #stage.labels-visible.bridges-on .bridge-length-label {{ display:none; }}
+  /* bridge/tunnel names have their own 3-state toggle (off/on/on+length) */
+  #stage.bridges-off .bridge-label {{ display:none !important; }}
+  #stage.bridges-off .bridge-length-label {{ display:none !important; }}
+  #stage.bridges-on .bridge-length-label {{ display:none !important; }}
   /* roads by zoom stage (Zoomniveau): the main routes always, the rest
      once zoomed in - see ROAD_ZOOM_LEVELS; the per-segment road numbers
      replace the overview ones from the first stage on */
@@ -5062,6 +5368,17 @@ MAP_DESTINATIONS = [
     # England: E40 to Calais, the ferry to Dover, M20/M26/M25
     dict(key='brighton', label='Brighton Sun Club', sym='BS', start='Vught', to='Brighton Sun Club', default=False),
     dict(key='southleigh', label='Southleigh Manor', sym='SM', start='Vught', to='Southleigh Manor', default=False),
+    # from Borne: Denmark (A1 past Bremen, A7 through the Elbtunnel, E45, E20) and
+    # Rome (the Gotthard, then the A1 from Milano past Bologna and Firenze)
+    dict(key='ho', label='Ho Feriecenter (Esbjerg)', sym='Ho', start='Borne', to='Ho Ferie- og Aktivitetscenter',
+         default=False),
+    dict(key='roma', label='Roma (Piazza Vidoni)', sym='Ro', start='Borne', to='Roma, Piazza Vidoni', default=False),
+    # Berlin, Steigenberger Am Kanzleramt: from Vught (shortest over Arnhem and the
+    # A30; the A2 from the Ruhr past Bielefeld as the alternative) and from Borne (A30)
+    dict(key='berlijn', label='Berlijn (vanuit Vught)', sym='BV', start='Vught', to='Steigenberger Hotel Am Kanzleramt',
+         default=False, alternatives=[['Bielefeld']]),
+    dict(key='berlijnborne', label='Berlijn (vanuit Borne)', sym='BN', start='Borne',
+         to='Steigenberger Hotel Am Kanzleramt', default=False),
 ]
 SKIPPED_DESTINATIONS = set()   # --skip-destination: keys left out of the build
 CORRIDOR_GLOW_COLOUR = "#FFC83D"
