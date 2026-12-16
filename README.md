@@ -454,6 +454,19 @@ them. Other coast nodes are placed like cities among the roads around them.
 Biskaje, Middellandse Zee, ...) on a free spot near their position. A sea that
 only matters for some destinations shows only when one of them is switched on.
 
+#### Labels without road or exit numbers
+
+Junction, bridge and tunnel labels on the map carry no road or exit numbers: a
+bracketed road reference or exit number is left out when the workbook names are
+loaded (`strip_road_refs`), so "Saran (A10/A71)" reads "Saran", "Pont sur la
+Vienne (A20)" reads "Pont sur la Vienne", "Mussidan (A89, afrit 13)" reads
+"Mussidan" and "Galleria (A1var, 2295 m)" reads "Galleria (2295 m)". The one label that does
+show an exit is an Autohof's: its own name with its exit number in square
+brackets, "Auf der Stein [47]" (Points column `Exit number`, checked against the
+OSM motorway junction next to it). The workbook
+keeps the full names; `find_junction_by_name` (start, via, alternatives in
+`MAP_DESTINATIONS`) and the natural-region lists still match on them.
+
 #### Border crossings
 
 A border crossing is a circle split in two: one half has the colour of the road

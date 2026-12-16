@@ -629,6 +629,32 @@ FERRY_COLOUR = "#2E86C1"
 FERRY_DASH = "8,6"
 
 
+
+# Labels on the map carry no road or exit numbers: "Saran (A10/A71)" is
+# shown as "Saran", "Pont sur la Vienne (A20)" as "Pont sur la Vienne",
+# "Mussidan (A89, afrit 13)" as "Mussidan". The workbook keeps the full
+# name (full_name), which find_junction_by_name and the region lists match on.
+_ROAD_TOKEN = re.compile(r"^(?:[A-Z]{1,3}\s?\d{1,4}(?:[a-z]{1,3}\d?)?|GRA|\d{1,4}|[A-Z]{1,3}\d{1,4}[a-z]?\s+\([A-Z]{2}\)"
+                         r"|(?:afrit|exit|ausfahrt|sortie|uscita|afkørsel|junction)\s*\d{1,4}[a-z]?)$", re.I)
+
+
+def exit_label(v):
+    """An exit number as written on the sign: 47, 33b (not 47.0)."""
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v).strip()
+
+
+def strip_road_refs(name):
+    if not name:
+        return name
+
+    def fix(m):
+        parts = [q.strip() for q in re.split(r"[/,;+&]| en | und ", m.group(1)) if q.strip()]
+        keep = [q for q in parts if not _ROAD_TOKEN.match(q)]
+        if len(keep) == len(parts):
+            return m.group(0)
+        return f" ({', '.join(keep)})" if keep else ""
+    return re.sub(r"\s{2,}", " ", re.sub(r"\s*\(([^()]*)\)", fix, str(name))).strip()
+
 # --------------------------------------------------------------- loading ---
 
 def load_all(xlsx_path):
@@ -644,7 +670,8 @@ def load_all(xlsx_path):
         if not jid:
             continue
         junctions[jid] = {
-            'name': row[idx['Name']] if 'Name' in idx else row[1],
+            'name': strip_road_refs(row[idx['Name']] if 'Name' in idx else row[1]),
+            'full_name': row[idx['Name']] if 'Name' in idx else row[1],
             'lat': row[idx['Latitude']],
             'lon': row[idx['Longitude']],
             'region': row[idx.get('Layout region', -1)] if 'Layout region' in idx else None,
@@ -1559,7 +1586,8 @@ def load_points_v2(wb, junctions):
             except ValueError:
                 length_m = None
         points.append({
-            'id': pid, 'name': row[idx.get('Name')], 'category': row[idx.get('Category')],
+            'id': pid, 'name': strip_road_refs(row[idx.get('Name')]), 'full_name': row[idx.get('Name')],
+            'category': row[idx.get('Category')],
             'sides': row[idx.get('Sides (1 or 2)')] or 1,
             'edge_id': eid, 'pos_on_edge': pos_on_edge,
             'order_on_segment': order_on_seg or 0,
@@ -2603,6 +2631,19 @@ def route_river(a, b, obstacles, grid, a_bridge=None, b_bridge=None, near_grid=N
         if b2 != b:
             pulled = pulled + [b]
         found = [_chaikin(pulled), pulled] + found
+    # a bridge close to a junction can have the junction's other road within
+    # the free zone around the A* start, so the cheapest path crosses that
+    # road right there; then again with only the start and end cells free
+    if all(route_crossings(p, obstacles, ends) for p in found):
+        cells = astar_route(a2, b2, grid, orthogonal=False, near_grid=near_grid, near_cost=RIVER_NEAR_COST,
+                            near_free_cells=RIVER_END_FREE / ROUTE_CELL, free_cells=0.5)
+        if cells:
+            pulled = _string_pull(cells, obstacles, ends)
+            if a2 != a:
+                pulled = [a] + pulled
+            if b2 != b:
+                pulled = pulled + [b]
+            found = [_chaikin(pulled), pulled] + found
     # crossing no road first, then the sides
     return min(found, key=lambda p: (route_crossings(p, obstacles, ends), not sides_ok(p)))
 
@@ -2922,7 +2963,7 @@ def region_blobs_svg(regions, junctions, pos, X, Y):
     """Returns (fill_svg, label_svg): the blob fills (drawn first, under
     borders/rivers/roads) and their icon+name labels (drawn last, over
     roads, with a halo so they stay readable)."""
-    name_to_id = {j['name']: jid for jid, j in junctions.items() if j.get('name')}
+    name_to_id = {j.get('full_name') or j['name']: jid for jid, j in junctions.items() if j.get('name')}
     fills, labels = [], []
     for region in regions:
         pts = [tuple(pos[name_to_id[n]]) for n in region['junctions']
@@ -3190,7 +3231,7 @@ def build_legend_html():
         (junction_circle_svg(0, 0, 'Junction', 'Large'), 'Grote aansluiting'),
         (junction_circle_svg(0, 0, 'Junction', 'Small'), 'Kleine aansluiting'),
         (fuel_marker_svg(0, 0, 90, 2, MARKER_COLOUR['tankstation'], length=7, base=7), 'Tankstation'),
-        (autohof_marker_svg(0, 0, 90, MARKER_COLOUR['autohof'], side=1, offset=0, radius=6), 'Autohof (afritnummer)'),
+        (autohof_marker_svg(0, 0, 90, MARKER_COLOUR['autohof'], side=1, offset=0, radius=6), 'Autohof [afritnummer]'),
         (autohof_marker_svg(0, 0, 90, MARKER_COLOUR['autohof hotel'], side=1, offset=0, radius=6), 'Autohof met hotel/motel'),
         (bar_svg(0, 0, 90, MARKER_COLOUR['brug (dal)'], length_m=500, bar_len=15), 'Brug'),
         (bar_svg(0, 0, 90, MARKER_COLOUR['tunnel'], length_m=500, bar_len=15), 'Tunnel'),
@@ -3542,7 +3583,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             if not free_node_crossings(p0, n):
                 continue
             best = None
-            for ring in range(1, 16):
+            # (up to 4 map units: where the schematic road runs far from the
+            # real one, e.g. the A10 Orléans-Poitiers drawn straight while
+            # the real one bends west through Tours)
+            for ring in range(1, 41):
                 r = ring * ROUTE_CELL
                 steps = 8 * ring
                 for k in range(steps):
@@ -4121,10 +4165,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             sx, sy = X(px), Y(py)
             cat = (p['category'] or '').lower()
             info = point_badge_info.get(p['id']) if cat in ('tankstation', 'autohof') else None
-            # an Autohof's label states its exit number (e.g. "(afrit 47)")
+            # an Autohof's label is its own name with its exit number (e.g. "Auf der Stein [47]")
             # rather than a brand badge - it's an independent service area,
             # not tied to one fuel brand
-            exit_suffix = f" (afrit {p['exit_number']:.0f})" if cat == 'autohof' and p.get('exit_number') else ''
+            exit_suffix = f" [{exit_label(p['exit_number'])}]" if cat == 'autohof' and p.get('exit_number') else ''
             if info and info['mode'] == 'sided':
                 for sign, (side_word, entries) in info['sides'].items():
                     box, reach = marker_extent(sx, sy, ang, cat, 1, sign, p.get('length_m'))
@@ -5347,12 +5391,17 @@ MAP_DESTINATIONS = [
          via=['Metz-Nord', 'Les Échets', 'Ternay']),                                    # A46 east of Lyon
     # west of France: Antwerpen - E17 - Lille - A1 - Paris (A3/A86) - A10 - A71 - A20
     dict(key='petitebrenne', label='La Petite Brenne', sym='PB', start='Vught', to='La Petite Brenne', default=False),
-    dict(key='rastignac', label='Rastignac', sym='Ra', start='Vught', to='Château de Rastignac', default=False),
-    dict(key='couderc', label='le Couderc', sym='LC', start='Vught', to='le Couderc', default=False),
+    # the Dordogne: main route over Vierzon and the A20; the alternative the A10 on to Poitiers and the N10 to
+    # Angoulême, then the D939 to Périgueux (Rastignac), via Ribérac and Mussidan (le Couderc) or the D674 (Chaudeau)
+    dict(key='rastignac', label='Rastignac', sym='Ra', start='Vught', to='Château de Rastignac', default=False,
+         via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'Périgueux-Est']]),
+    dict(key='couderc', label='le Couderc', sym='LC', start='Vught', to='le Couderc', default=False,
+         via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'Mussidan (A89']]),
     dict(key='eglantiere', label="L'Eglantière", sym='LE', start='Vught', to="L'Eglantière", default=False),
     dict(key='lectoure', label='Lac des Trois Vallées', sym='TV', start='Vught', to='Lac des Trois Vallées', default=False),
     # A89 on past La Bachellerie and Périgueux to Montpon-Ménestérol
-    dict(key='chaudeau', label='Chaudeau', sym='DC', start='Vught', to='Chaudeau', default=False),
+    dict(key='chaudeau', label='Chaudeau', sym='DC', start='Vught', to='Chaudeau', default=False,
+         via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'La Couronne']]),
     # A71 on from Vierzon to Clermont-Ferrand, the A75 to Saint-Flour
     dict(key='taillade', label='La Taillade', sym='Ta', start='Vught', to='La Taillade', default=False),
     # the A7 south of Valence: Montélimar-Sud, and on to Sénas for the Verdon (D561, A51)
@@ -5508,7 +5557,7 @@ def load_data(xlsx_path):
         if not row[0]:
             continue
         junctions[row[0]] = dict(
-            id=row[0], name=row[1], roads=row[2], country=row[3],
+            id=row[0], name=strip_road_refs(row[1]), full_name=row[1], roads=row[2], country=row[3],
             lat=row[5], lon=row[6], tier=row[11] or "Medium", jtype=row[12] or "Junction",
         )
 
@@ -5598,12 +5647,14 @@ def load_data(xlsx_path):
 
 def find_junction_by_name(junctions, name):
     name_l = name.strip().lower()
-    for j in junctions.values():
-        if (j["name"] or "").strip().lower() == name_l:
-            return j["id"]
-    for j in junctions.values():
-        if name_l in (j["name"] or "").strip().lower():
-            return j["id"]
+    for key in ("full_name", "name"):
+        for j in junctions.values():
+            if (j.get(key) or "").strip().lower() == name_l:
+                return j["id"]
+    for key in ("full_name", "name"):
+        for j in junctions.values():
+            if name_l in (j.get(key) or "").strip().lower():
+                return j["id"]
     raise SystemExit(f"Kon geen junction vinden met naam '{name}'")
 
 
