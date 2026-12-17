@@ -892,6 +892,17 @@ segment-ends by `(junction, angle)`) and nudges every line but the middle
 one sideways for a short stretch near the junction, tapering back to the
 real route just beyond it, so they fan out visibly instead of overlapping.
 
+Primary and Secondary roads bend once onto the allowed angles. A Connector
+or Local segment stays a straight line when it is short, but one at least
+`ROAD_SHAPE_LONG` (1 map unit) long follows the allowed angles too, drawn as
+straight - one diagonal - straight (the N10 Poitiers - Angoulême), preferring
+the shape that keeps `ROAD_SHAPE_JUNCTION_CLEARANCE` from other junctions.
+Where two roads without a shared junction cross on the map,
+`resolve_road_crossings()` tries the other shapes on the allowed angles (the
+other elbow, the three-leg forms) and keeps one that crosses fewer roads; a
+crossing no shape removes stays and is reported as a warning - it usually
+means a junction is missing in the workbook (the A36/A39 near Dole).
+
 ### Exit direction (Segments sheet, optional)
 
 The angle a tube-style road leaves a junction at is normally picked purely
@@ -903,8 +914,8 @@ columns, `Exit direction (From)` and `Exit direction (To)`, to pin the
 schematic compass direction a specific segment leaves its `From`/`To`
 junction - a compass letter or word (`N`, `NE`, `oost`, `noordwest`, ...;
 see `COMPASS_ANGLES` for every accepted spelling, Dutch and English). Only
-tube-style segments use it; it's ignored for Connector/Local roads, which
-are always drawn as direct lines. Leave both blank (the common case) and
+tube-style segments use it; it's ignored for short Connector/Local
+segments, which are drawn as direct lines. Leave both blank (the common case) and
 the angle is picked automatically as before.
 
 Example: at Ekkersweijer (A2/A50), A50 used to snap north in parallel with

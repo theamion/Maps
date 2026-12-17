@@ -1011,6 +1011,12 @@ def light_relaxation_pass(pos, junctions, connected_pairs, min_dist=0.35, snap=0
 # the actual London Underground map convention, and the default: a
 # tube-style elbow may only use multiples of 45 degrees, nothing in between
 TUBE_ANGLES_STRICT = [0, 45, 90, 135, 180, 225, 270, 315]
+# a Connector/Local segment at least this long (normalised units) follows the
+# standard angles like a Primary road; a shorter one stays a straight line
+ROAD_SHAPE_LONG = 1.0
+# among the bent shapes of such a long segment, prefer one that keeps this far
+# (normalised units) from every other junction
+ROAD_SHAPE_JUNCTION_CLEARANCE = 0.15
 # a looser 16-angle set - every 30 degrees, plus the 4 diagonals
 # (45/135/225/315) for a tighter-fitting bend right around them - picked
 # with --tube-relaxed instead
@@ -1091,7 +1097,8 @@ def split_carriageways(segments, polylines, junctions, points):
     return out
 
 
-def build_road_polylines(junctions, segments, pos, roads, tube_style_hierarchies=None, angles_deg=None):
+def build_road_polylines(junctions, segments, pos, roads, tube_style_hierarchies=None, angles_deg=None,
+                         alternatives=None):
     """Straight line between each segment's two (already spine-adjusted)
     junction positions by default - bends come entirely from junction
     movement, not from artificial angle-snapping of a line between two
@@ -1166,17 +1173,82 @@ def build_road_polylines(junctions, segments, pos, roads, tube_style_hierarchies
         r = solve(a1, a2)
         return r[0] if r else [p1, p2]
 
+    def shapes(p1, p2):
+        """Every way to join p1 and p2 with lines on the allowed angles only:
+        the two elbows (bend near either end) and the two three-leg forms
+        with one angle in the middle and the other at both ends (straight
+        down, one 45 degree stretch, straight down again). The first is the
+        elbow octilinear() picks, the second the centred three-leg form with
+        the longer of the two directions at both ends."""
+        x1, y1 = p1; x2, y2 = p2
+        dx, dy = x2 - x1, y2 - y1
+        if math.hypot(dx, dy) < 1e-6:
+            return [[p1, p2]]
+        bearing = math.degrees(math.atan2(dy, dx)) % 360
+        for a in angle_list:
+            if abs((bearing - a + 180) % 360 - 180) < 1e-6:
+                return [[p1, p2]]  # already on an allowed angle
+        n = len(angle_list)
+        c1 = c2 = None
+        for i in range(n):
+            c1, c2 = angle_list[i], angle_list[(i + 1) % n]
+            if -1e-6 <= (bearing - c1) % 360 <= (c2 - c1) % 360 + 1e-6:
+                break
+        v1, v2 = angle_units[c1], angle_units[c2]
+        det = v1[0]*v2[1] - v2[0]*v1[1]
+        if abs(det) < 1e-9:
+            return [[p1, p2]]
+        a = (dx*v2[1] - dy*v2[0]) / det
+        b = (v1[0]*dy - v1[1]*dx) / det
+        if a < 1e-6 or b < 1e-6:
+            return [[p1, p2]]
+        go = lambda p, v, t: (p[0] + v[0]*t, p[1] + v[1]*t)
+        # (ends, middle): the longer leg's direction at both ends first
+        (ve, te), (vm, tm) = sorted([(v1, a), (v2, b)], key=lambda x: -x[1])
+        centred = [p1, go(p1, ve, te/2), go(go(p1, ve, te/2), vm, tm), p2]
+        centred_other = [p1, go(p1, vm, tm/2), go(go(p1, vm, tm/2), ve, te), p2]
+        return [[p1, go(p1, v1, a), p2], [p1, go(p1, v2, b), p2], centred, centred_other]
+
+    def near_junction(poly, others, d=ROAD_SHAPE_JUNCTION_CLEARANCE):
+        for p, q in zip(poly, poly[1:]):
+            lx, hx = min(p[0], q[0]) - d, max(p[0], q[0]) + d
+            ly, hy = min(p[1], q[1]) - d, max(p[1], q[1]) + d
+            for o in others:
+                if lx <= o[0] <= hx and ly <= o[1] <= hy and _point_seg_dist(o, p, q) < d:
+                    return True
+        return False
+
     polylines = {}
     for seg in segments:
         a, b = pos.get(seg['from']), pos.get(seg['to'])
         if a is None or b is None:
             continue
         hier = segment_hierarchy(seg, roads)
+        if hier in ('Connector', 'Local') and math.dist(a, b) < ROAD_SHAPE_LONG:
+            polylines[seg['edge_id']] = [tuple(a), tuple(b)]  # the old rule: short stays straight
+            continue
         if hier in tube_style_hierarchies:
             forced_a1 = seg.get('exit_from')
             exit_to = seg.get('exit_to')
             forced_a2 = (exit_to + 180) % 360 if exit_to is not None else None
-            polylines[seg['edge_id']] = octilinear(tuple(a), tuple(b), forced_a1, forced_a2)
+            if forced_a1 is not None or forced_a2 is not None:
+                polylines[seg['edge_id']] = octilinear(tuple(a), tuple(b), forced_a1, forced_a2)
+                continue
+            options = shapes(tuple(a), tuple(b))
+            if hier in ('Connector', 'Local'):
+                if len(options) < 2:
+                    polylines[seg['edge_id']] = [tuple(a), tuple(b)]
+                    continue
+                # a long one follows the standard angles like a Primary road,
+                # read as straight - one bend - straight, preferring a shape
+                # that keeps clear of the other junctions
+                options = [options[2]] + [o for o in options if o is not options[2]]
+                others = [q for j, q in pos.items() if j not in (seg['from'], seg['to'])]
+                clear = [o for o in options if not near_junction(o, others)]
+                options = clear + [o for o in options if o not in clear]
+            polylines[seg['edge_id']] = options[0]
+            if alternatives is not None and len(options) > 1:
+                alternatives[seg['edge_id']] = options
         else:
             polylines[seg['edge_id']] = [tuple(a), tuple(b)]
     return polylines
@@ -2151,65 +2223,74 @@ def debundle_junction_overlaps(segments, polylines, roads, tube_style_hierarchie
     return polylines
 
 
-def resolve_road_crossings(segments, polylines, roads, max_passes=3):
-    """Sections 14/spec-wide rule: a segment may only cross another via a
-    shared junction. Where two unrelated segments' straight lines happen to
-    cross on the schematic, nudge the LOWER-hierarchy one with a small
-    perpendicular jog at the crossing point - Primary/Secondary stay
-    perfectly straight (their importance means other roads move out of
-    their way, never the reverse), Connector/Local may bend, matching the
-    hierarchy already granted them elsewhere in the spec."""
+def resolve_road_crossings(segments, polylines, roads, alternatives=None, max_passes=3):
+    """A segment may only cross another via a shared junction. Where two
+    unrelated segments' lines happen to cross on the schematic, try the other
+    shapes on the allowed angles (the other elbow, the three-leg forms) for
+    the lower-hierarchy one first, then for the other, and keep a shape only
+    when it crosses fewer lines. No off-angle jog: a crossing that no shape
+    removes stays and is reported - it usually means a junction is missing
+    in the workbook (two roads that really meet)."""
+    alternatives = alternatives or {}
     hier_rank = {'Primary': 3, 'Secondary': 2, 'Connector': 1, 'Local': 0}
     seg_by_eid = {s['edge_id']: s for s in segments if s['edge_id'] in polylines}
+    eids = list(seg_by_eid)
 
     def hier_of(eid):
-        s = seg_by_eid[eid]
-        return segment_hierarchy(s, roads)
+        return segment_hierarchy(seg_by_eid[eid], roads)
+
+    def crosses(p1, p2):
+        return any(segments_intersect(p1[a], p1[a+1], p2[b], p2[b+1])
+                   for a in range(len(p1)-1) for b in range(len(p2)-1))
+
+    def ends(e):
+        return {seg_by_eid[e]['from'], seg_by_eid[e]['to']}
+
+    def crossed_by(e, poly):
+        bb = _poly_bbox(poly)
+        out = []
+        for o in eids:
+            if o == e or ends(e) & ends(o):
+                continue
+            q = polylines[o]
+            ob = _poly_bbox(q)
+            if ob[0] > bb[1] or ob[1] < bb[0] or ob[2] > bb[3] or ob[3] < bb[2]:
+                continue
+            if crosses(poly, q):
+                out.append(o)
+        return out
 
     for _ in range(max_passes):
-        eids = list(polylines.keys())
-        moved_any = False
-        for i in range(len(eids)):
-            e1 = eids[i]
-            s1 = seg_by_eid[e1]
-            for k in range(i+1, len(eids)):
-                e2 = eids[k]
-                s2 = seg_by_eid[e2]
-                if {s1['from'], s1['to']} & {s2['from'], s2['to']}:
-                    continue  # shares a real junction - a legitimate meeting point
-                p1, p2 = polylines[e1], polylines[e2]
-                hit = None
-                for a in range(len(p1)-1):
-                    for b in range(len(p2)-1):
-                        if segments_intersect(p1[a], p1[a+1], p2[b], p2[b+1]):
-                            hit = (a, b)
-                            break
-                    if hit:
+        changed = False
+        for e in eids:
+            hits = crossed_by(e, polylines[e])
+            if not hits:
+                continue
+            for o in hits:
+                if o not in crossed_by(e, polylines[e]):
+                    continue  # already solved by an earlier reshape
+                order = sorted([e, o], key=lambda x: hier_rank[hier_of(x)])
+                for m in order:
+                    now = len(crossed_by(m, polylines[m]))
+                    best = None
+                    for opt in alternatives.get(m, ()):
+                        n = len(crossed_by(m, opt))
+                        if n < now and (best is None or n < best[0]):
+                            best = (n, opt)
+                    if best:
+                        polylines[m] = best[1]
+                        changed = True
                         break
-                if not hit:
-                    continue
-                a, b = hit
-                h1, h2 = hier_of(e1), hier_of(e2)
-                if hier_rank[h2] <= hier_rank[h1]:
-                    lower_eid, lower_poly, idx = e2, p2, b
-                else:
-                    lower_eid, lower_poly, idx = e1, p1, a
-                # jog just the one leg of the lower-hierarchy line that
-                # actually crosses, with a small perpendicular offset at the
-                # crossing point - every other vertex (including any
-                # octilinear bend or forced-direction stub) is kept as-is,
-                # rather than collapsing the whole line to start/mid/end
-                p_before, p_after = lower_poly[idx], lower_poly[idx+1]
-                cx, cy = (p_before[0]+p_after[0])/2, (p_before[1]+p_after[1])/2
-                dx, dy = p_after[0]-p_before[0], p_after[1]-p_before[1]
-                length = math.hypot(dx, dy) or 1
-                perp = (-dy/length, dx/length)
-                offset = 0.3
-                new_pt = (cx + perp[0]*offset, cy + perp[1]*offset)
-                polylines[lower_eid] = lower_poly[:idx+1] + [new_pt] + lower_poly[idx+1:]
-                moved_any = True
-        if not moved_any:
+        if not changed:
             break
+    seen = set()
+    for e in eids:
+        for o in crossed_by(e, polylines[e]):
+            if (o, e) not in seen:
+                seen.add((e, o))
+                s1, s2 = seg_by_eid[e], seg_by_eid[o]
+                print(f"warning: road {e} ({s1['road']}) crosses {o} ({s2['road']}) without a shared junction"
+                      f" - add the junction if they really meet", file=sys.stderr)
     return polylines
 def sample_quadratic_bezier(p1, control, p2, n=14):
     pts = []
@@ -3306,10 +3387,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     height = (maxy-miny) * CANVAS_SCALE
 
     road_colours = assign_road_colours(segments, PALETTE, pos=pos, X=X, Y=Y)
+    shape_options = {}
     polylines = build_road_polylines(junctions, segments, pos, roads,
-                                     tube_style_hierarchies=tube_style_hierarchies, angles_deg=tube_angles)
+                                     tube_style_hierarchies=tube_style_hierarchies, angles_deg=tube_angles,
+                                     alternatives=shape_options)
+    polylines = resolve_road_crossings(segments, polylines, roads, shape_options)
     polylines = debundle_junction_overlaps(segments, polylines, roads, tube_style_hierarchies)
-    polylines = resolve_road_crossings(segments, polylines, roads)
     polylines = split_carriageways(segments, polylines, junctions, points)
     road_labels = assign_road_labels(segments, polylines, X, Y)
     # zoom stages: a segment's own, its points', and a junction's = that of
@@ -3550,6 +3633,23 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         # here, and again after the free nodes below found their side of the
         # road (the Dora Baltea's mouth in the Po moved south of the A4 after
         # its source had been mirrored against its old place)
+        # ...and on its own side of every mountain ridge (straight between the
+        # ridge's nodes - the ridges are routed after the rivers): the Inn's
+        # source, pushed off a road, landed south of the Alpenhauptkamm
+        ridge_lines = []
+        if ridge_data:
+            rp = ridge_data['pos']
+            ridge_lines = [[rp[sg['from']], rp[sg['to']]] for sg in ridge_data['segments']
+                           if sg['from'] in rp and sg['to'] in rp]
+
+        def ridge_crossings(p, n):
+            k = 0
+            for i in by_node[n]:
+                o = segs_in[i]['to'] if segs_in[i]['from'] == n else segs_in[i]['from']
+                q = river_pos.get(o)
+                if q is not None:
+                    k += sum(1 for line in ridge_lines if segments_intersect(p, q, line[0], line[1]))
+            return k
         def loose_end(n):
             return len(by_node[n]) == 1 and n not in bridge_tangent and n not in junctions
         def mirror_loose_ends():
@@ -3578,7 +3678,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 o = loose[-1]
                 dx, dy = river_pos[o][0] - bx, river_pos[o][1] - by
                 along = dx * t[0] + dy * t[1]
-                river_pos[o] = (bx + 2 * along * t[0] - dx, by + 2 * along * t[1] - dy)
+                mirrored = (bx + 2 * along * t[0] - dx, by + 2 * along * t[1] - dy)
+                if ridge_crossings(mirrored, o) > ridge_crossings(river_pos[o], o):
+                    continue  # never across a mountain ridge (the Inn's source at Maloja)
+                river_pos[o] = mirrored
         mirror_loose_ends()
 
         # every junction as a small cross: a river may not run through a
@@ -3634,6 +3737,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             p0 = river_pos[n]
             if not free_node_crossings(p0, n):
                 continue
+            ridge0 = ridge_crossings(p0, n)
             best = fallback = None
             # (up to 4 map units: where the schematic road runs far from the
             # real one, e.g. the A10 Orléans-Poitiers drawn straight while
@@ -3644,7 +3748,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 for k in range(steps):
                     a_ = 2 * math.pi * k / steps
                     p = (p0[0] + r * math.cos(a_), p0[1] + r * math.sin(a_))
-                    if not free_node_crossings(p, n):
+                    if not free_node_crossings(p, n) and ridge_crossings(p, n) <= ridge0:
                         fallback = fallback or p
                         if clear_of_roads(p):
                             best = p
@@ -4664,7 +4768,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
     consumed by build_map() (interactive HTML) and build_print_svg()
     (standalone print SVG), so both stay based on the same render."""
     if tube_style_hierarchies is None:
-        tube_style_hierarchies = {'Primary', 'Secondary'}  # tube-style is now the default
+        tube_style_hierarchies = set(VALID_HIERARCHIES)  # every road on the standard angles
     progress('werkboek inlezen, layout')
     wb, junctions, roads, segments = load_all(xlsx_path)
     geo_pos, centre_lat, centre_lon, cos_lat = project_all(junctions)
@@ -4844,6 +4948,56 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
             ridge_segs.append({'from': fid, 'to': tid, 'name': ridge})
         if bad_rows:
             raise SystemExit("Ridge Segments references unknown nodes:\n" + "\n".join(bad_rows))
+        # a river node is placed between the junctions around it, a ridge
+        # node on its own position: a river node close to a ridge can so end
+        # up on the other side of it than in reality (the Inn's source at
+        # Maloja south of the Alpenhauptkamm). Such a node is mirrored across
+        # the ridge, to at least RIVER_CLEARANCE beside it.
+        ridge_geo = {}
+        for rid in ridge_pos:
+            pt = pts_by_id.get(rid)
+            if pt is not None and pt.get('lat') is not None:
+                ridge_geo[rid] = ((pt['lon'] - centre_lon) * cos_lat * UNIT_PER_DEGREE,
+                                  (centre_lat - pt['lat']) * UNIT_PER_DEGREE)
+            elif rid in pos and rid in junctions and junctions[rid].get('lat') is not None:
+                ridge_geo[rid] = ((junctions[rid]['lon'] - centre_lon) * cos_lat * UNIT_PER_DEGREE,
+                                  (centre_lat - junctions[rid]['lat']) * UNIT_PER_DEGREE)
+            else:
+                ridge_geo[rid] = ridge_pos[rid]
+
+        def along_side(p, a, b):
+            vx, vy = b[0] - a[0], b[1] - a[1]
+            L = vx * vx + vy * vy
+            if L == 0:
+                return None, None, None
+            t = ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L
+            cr = vx * (p[1] - a[1]) - vy * (p[0] - a[0])
+            return t, cr / math.sqrt(L), (vx, vy)
+        flipped = []
+        for rid in sorted(river_junction_ids):
+            if rid not in rj_latlon or rid not in river_pos:
+                continue
+            lat, lon = rj_latlon[rid]
+            g = ((lon - centre_lon) * cos_lat * UNIT_PER_DEGREE, (centre_lat - lat) * UNIT_PER_DEGREE)
+            for sg in ridge_segs:
+                if sg['from'] not in ridge_pos or sg['to'] not in ridge_pos:
+                    continue
+                tg, dg, _ = along_side(g, ridge_geo[sg['from']], ridge_geo[sg['to']])
+                sa, sb = ridge_pos[sg['from']], ridge_pos[sg['to']]
+                ts, ds, v = along_side(river_pos[rid], sa, sb)
+                if tg is None or ts is None or not (0 <= tg <= 1 and 0 <= ts <= 1):
+                    continue
+                if abs(dg) > 1.0 or dg * ds >= 0:
+                    continue
+                L = math.hypot(*v)
+                nx, ny = -v[1] / L, v[0] / L  # unit normal on the cross > 0 side
+                want = max(abs(ds), RIVER_CLEARANCE) * (1 if dg > 0 else -1)
+                p = river_pos[rid]
+                river_pos[rid] = (p[0] + (want - ds) * nx, p[1] + (want - ds) * ny)
+                flipped.append(f"{rid} ({sg['name']})")
+                break
+        if flipped:
+            print("river nodes moved to their own side of a ridge: " + ", ".join(flipped), file=sys.stderr)
 
     border_node_pos, border_data = build_border_polylines(wb, pos, junctions, river_pos)
     # fill any still-unresolved dedicated border-only nodes (tripoints) from their own lat/lon
@@ -7763,7 +7917,7 @@ def main():
         SKIPPED_DESTINATIONS.update(skip)
         args.xlsx = workbook_without_destinations(args.xlsx, skip)
 
-    tube_style = set()
+    tube_style = {'Connector', 'Local'}  # always on the standard angles
     if not args.no_tube_primary:
         tube_style.add('Primary')
     if not args.no_tube_secondary:
