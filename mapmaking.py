@@ -588,6 +588,7 @@ def label_block_svg(group_class, lines, box, ax, ay, leader, halo, leader_width)
 
 UNIT_PER_DEGREE = 10.0     # normalised-unit scale for Geography Lock / Max Move
 CANVAS_SCALE = 90.0        # px per normalised unit, for the final SVG
+BORDER_CROSSING_MIN_GAP = 0.25  # normalised units a border crossing keeps from the junction next to it
 
 TIER_STYLE = {
     'Small':  dict(radius_px=5.0, outline_px=1.2),
@@ -976,6 +977,25 @@ def light_relaxation_pass(pos, junctions, connected_pairs, min_dist=0.35, snap=0
                             moved_any = True
         if not moved_any:
             break
+    # a border crossing right next to the junction it hangs off (the A36
+    # Rhine bridge 400 m from the Dreieck Neuenburg) would land on top of
+    # it: the crossing moves off along the real direction between the two,
+    # so it keeps its own circle and the river and border pass between them
+    for a, b in connected_pairs:
+        if str(junctions[b].get('jtype') or '').strip() != 'BorderCrossing':
+            continue
+        if str(junctions[a].get('jtype') or '').strip() == 'BorderCrossing':
+            continue
+        if math.dist(pos[a], pos[b]) > 0.05:  # only one that lands (almost) on it
+            continue
+        gx, gy = start[b][0] - start[a][0], start[b][1] - start[a][1]
+        g = math.hypot(gx, gy)
+        if g == 0:
+            continue
+        nx = pos[a][0] + gx / g * BORDER_CROSSING_MIN_GAP
+        ny = pos[a][1] + gy / g * BORDER_CROSSING_MIN_GAP
+        if math.hypot(nx - start[b][0], ny - start[b][1]) <= junctions[b]['max_move']:
+            pos[b][0], pos[b][1] = nx, ny
     # light grid snap, only if it doesn't exceed max move
     for jid in ids:
         sx, sy = start[jid]
@@ -3453,6 +3473,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     river_poly_by_ends = {}   # (from id, to id) -> its routed line
     river_named_polys = []    # (local river name, its routed line), for the name labels
     road_polylines_list = list(polylines.values())
+    progress('rivieren')
     # one obstacle grid for the A* fallback in route_river/route_border:
     # roads now, then every river and border as soon as it is routed
     route_grid = ObstacleGrid()
@@ -3525,25 +3546,40 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         # map: one stretch, no bridge, no junction) that ends up on the same
         # side of a bridge's road as the river's other stretch at that bridge
         # can't be reached under the bridge without crossing the road a second
-        # time. Such an end is mirrored across the road at the bridge.
+        # time. Such an end is mirrored across the road at the bridge - once
+        # here, and again after the free nodes below found their side of the
+        # road (the Dora Baltea's mouth in the Po moved south of the A4 after
+        # its source had been mirrored against its old place)
         def loose_end(n):
             return len(by_node[n]) == 1 and n not in bridge_tangent and n not in junctions
-        for node, idx in by_node.items():
-            t = bridge_tangent.get(node)
-            if len(idx) != 2 or not t or t[0] == 'corner' or node not in river_pos:
-                continue
-            others = [segs_in[i]['to'] if segs_in[i]['from'] == node else segs_in[i]['from'] for i in idx]
-            if any(o not in river_pos for o in others):
-                continue
-            bx, by = river_pos[node]
-            sides_here = [t[0] * (river_pos[o][1] - by) - t[1] * (river_pos[o][0] - bx) for o in others]
-            loose = [o for o in others if loose_end(o)]
-            if sides_here[0] * sides_here[1] < 0 or not loose:
-                continue
-            o = loose[-1]
-            dx, dy = river_pos[o][0] - bx, river_pos[o][1] - by
-            along = dx * t[0] + dy * t[1]
-            river_pos[o] = (bx + 2 * along * t[0] - dx, by + 2 * along * t[1] - dy)
+        def mirror_loose_ends():
+            for node, idx in by_node.items():
+                t = bridge_tangent.get(node)
+                if len(idx) != 2 or not t or t[0] == 'corner' or node not in river_pos:
+                    continue
+                others = [segs_in[i]['to'] if segs_in[i]['from'] == node else segs_in[i]['from'] for i in idx]
+                if any(o not in river_pos for o in others):
+                    continue
+                bx, by = river_pos[node]
+                sides_here = [t[0] * (river_pos[o][1] - by) - t[1] * (river_pos[o][0] - bx) for o in others]
+                loose = [o for o in others if loose_end(o)]
+                if sides_here[0] * sides_here[1] < 0 or not loose:
+                    continue
+                # the other stretch going to the next bridge along the same
+                # road (the Ticino under the A2 at Airolo, bridge after
+                # bridge): that bridge lies on the road line, so which side
+                # it is on says nothing - the end stays where it is
+                fixed = [o for o in others if o not in loose]
+                if fixed and fixed[0] in bridge_tangent:
+                    fx, fy = river_pos[fixed[0]][0] - bx, river_pos[fixed[0]][1] - by
+                    fl = math.hypot(fx, fy)
+                    if fl > 0 and abs(t[0] * fy - t[1] * fx) / fl < math.sin(math.radians(20)):
+                        continue
+                o = loose[-1]
+                dx, dy = river_pos[o][0] - bx, river_pos[o][1] - by
+                along = dx * t[0] + dy * t[1]
+                river_pos[o] = (bx + 2 * along * t[0] - dx, by + 2 * along * t[1] - dy)
+        mirror_loose_ends()
 
         # every junction as a small cross: a river may not run through a
         # junction (it would cross its roads there without a bridge)
@@ -3575,6 +3611,22 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 if q is not None:
                     k += route_crossings([p, q], river_obstacles, [p, q])
             return k
+        # ...and off the roads themselves: a spot on a road's line, right
+        # next to the bridge, crosses nothing by that count but leaves the
+        # river no side of the road to be on (the Dora Baltea's mouth in the
+        # Po on the A4)
+        def clear_of_roads(p, d=RIVER_CLEARANCE):
+            for line in road_polylines_list:
+                for (x1, y1), (x2, y2) in zip(line, line[1:]):
+                    if max(x1, x2) < p[0] - d or min(x1, x2) > p[0] + d \
+                            or max(y1, y2) < p[1] - d or min(y1, y2) > p[1] + d:
+                        continue
+                    vx, vy = x2 - x1, y2 - y1
+                    L = vx * vx + vy * vy
+                    t = 0.0 if L == 0 else max(0.0, min(1.0, ((p[0] - x1) * vx + (p[1] - y1) * vy) / L))
+                    if math.hypot(x1 + t * vx - p[0], y1 + t * vy - p[1]) < d:
+                        return False
+            return True
         moved = []
         for n in sorted(by_node):
             if n in bridge_tangent or n in junctions or n not in river_pos:
@@ -3582,7 +3634,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             p0 = river_pos[n]
             if not free_node_crossings(p0, n):
                 continue
-            best = None
+            best = fallback = None
             # (up to 4 map units: where the schematic road runs far from the
             # real one, e.g. the A10 Orléans-Poitiers drawn straight while
             # the real one bends west through Tours)
@@ -3593,15 +3645,19 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                     a_ = 2 * math.pi * k / steps
                     p = (p0[0] + r * math.cos(a_), p0[1] + r * math.sin(a_))
                     if not free_node_crossings(p, n):
-                        best = p
-                        break
+                        fallback = fallback or p
+                        if clear_of_roads(p):
+                            best = p
+                            break
                 if best:
                     break
+            best = best or fallback
             if best:
                 river_pos[n] = best
                 moved.append(f"{n} {math.hypot(best[0] - p0[0], best[1] - p0[1]) * CANVAS_SCALE:.0f}px")
         if moved:
             print("river nodes moved off the wrong side of a road: " + ", ".join(moved), file=sys.stderr)
+        mirror_loose_ends()
 
         def route_all(reverse_comps):
             grid = ObstacleGrid()
@@ -3723,6 +3779,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 f'<path d="{d}" stroke="#7FB8E0" stroke-width="3.5" '
                 f'fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>', vis))
 
+    progress('bergkammen')
     # mountain ridges: like a river, a ridge may only be crossed by a road at
     # one of its own passes or tunnels (its nodes), and there it has to lie
     # on both sides of the road; it keeps clear of junctions and rivers
@@ -3755,8 +3812,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 continue
             req = lambda node, p: ((p, r_tangent[node], -r_sides[node])
                                    if node in r_tangent and node in r_sides else None)
+            t_seg = time.perf_counter()
             sampled = route_river(a, b, r_obstacles + r_polys, r_grid,
                                   a_bridge=req(seg['from'], a), b_bridge=req(seg['to'], b), near_grid=r_near)
+            t_seg = time.perf_counter() - t_seg
+            if t_seg > 60:
+                progress(f"bergkam {seg['from']} -> {seg['to']} kostte {t_seg:.0f} s")
             if route_crossings(sampled, road_polylines_list + r_marks, [a, b]):
                 print(f"ridge {seg['from']} -> {seg['to']}: crosses a road outside its passes/tunnels",
                       file=sys.stderr)
@@ -3801,6 +3862,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         river_sampled_polys_and_ridges = river_sampled_polys
 
     avoid_polys = road_polylines_list + river_sampled_polys
+    progress('grenzen routeren')
     # borders keep their distance from everything, so they get their own grid
     # with every line widened by BORDER_CLEARANCE
     border_grid = ObstacleGrid()
@@ -3880,8 +3942,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             ox, oy = origin
             tx, ty = target
             elbow = (tx, oy) if direction in ('E', 'W') else (ox, ty)
+            t_b = time.perf_counter()
             candidate = route_border(origin, target, avoid_polys, border_drawn_polys, border_grid,
                                      first_try=[origin, elbow, target])
+            if time.perf_counter() - t_b > 60:
+                progress(f"grens {seg['from']} -> {seg['to']} kostte {time.perf_counter() - t_b:.0f} s")
             tripoint_routes[id(seg)] = (candidate, origin)
             border_drawn_polys.append(candidate)
             border_grid.add(candidate, margin=BORDER_CLEARANCE, hard=True)
@@ -3897,7 +3962,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             if origin != a:
                 route = list(reversed(route))
         else:
+            t_b = time.perf_counter()
             route = route_border(a, b, avoid_polys, border_drawn_polys, border_grid)
+            if time.perf_counter() - t_b > 60:
+                progress(f"grens {seg['from']} -> {seg['to']} kostte {time.perf_counter() - t_b:.0f} s")
             border_drawn_polys.append(route)
             border_grid.add(route, margin=BORDER_CLEARANCE, hard=True)
         d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in route)
@@ -3940,6 +4008,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     for poly in river_sampled_polys_and_ridges:
         placer.add_polyline([(X(x), Y(y)) for x, y in poly])
 
+    progress('labels plaatsen')
     # road-number labels ("A3", ...): fixed positions (assign_road_labels
     # already chose where), so they're claimed as obstacles for everything
     # else up front, same as the road network itself
@@ -4596,6 +4665,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
     (standalone print SVG), so both stay based on the same render."""
     if tube_style_hierarchies is None:
         tube_style_hierarchies = {'Primary', 'Secondary'}  # tube-style is now the default
+    progress('werkboek inlezen, layout')
     wb, junctions, roads, segments = load_all(xlsx_path)
     geo_pos, centre_lat, centre_lon, cos_lat = project_all(junctions)
 
@@ -4789,6 +4859,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
 
     ambiguous = []
     destinations = destination_routes(xlsx_path)
+    progress('tekenen')
     svg, road_colours, width, height, segments_geo, label_stats = render_map(
         junctions, segments, pos, roads, points, border_data or {}, border_node_pos,
         river_data={'segments': river_segs, 'pos': river_pos} if river_segs else None,
@@ -5417,11 +5488,18 @@ MAP_DESTINATIONS = [
     # England: E40 to Calais, the ferry to Dover, M20/M26/M25
     dict(key='brighton', label='Brighton Sun Club', sym='BS', start='Vught', to='Brighton Sun Club', default=False),
     dict(key='southleigh', label='Southleigh Manor', sym='SM', start='Vught', to='Southleigh Manor', default=False),
+    # Burgundy: to the A31/A6 at Beaune, then the D974 past Meursault to Santenay
+    dict(key='santenay', label='Camping de Santenay', sym='Sa', start='Vught', to='Camping de Santenay', default=False),
     # from Borne: Denmark (A1 past Bremen, A7 through the Elbtunnel, E45, E20) and
     # Rome (the Gotthard, then the A1 from Milano past Bologna and Firenze)
     dict(key='ho', label='Ho Feriecenter (Esbjerg)', sym='Ho', start='Borne', to='Ho Ferie- og Aktivitetscenter',
          default=False),
     dict(key='roma', label='Roma (Piazza Vidoni)', sym='Ro', start='Borne', to='Roma, Piazza Vidoni', default=False),
+    # Grand Bois from Borne through Mulhouse: the A5 to Neuenburg and the A36 past Besançon to Beaune;
+    # the alternative the A35 through Alsace (Strasbourg - Colmar) to Mulhouse
+    dict(key='grandboisborne', label='Grand Bois (vanuit Borne)', sym='GN', start='Borne', to='Grand Bois',
+         default=False, via=['Dreieck Neuenburg', 'Les Échets', 'Ternay'],
+         alternatives=[['Innenheim', 'Mulhouse (A35/A36)']]),
     # Berlin, Steigenberger Am Kanzleramt: from Vught (shortest over Arnhem and the
     # A30; the A2 from the Ruhr past Bielefeld as the alternative) and from Borne (A30)
     dict(key='berlijn', label='Berlijn (vanuit Vught)', sym='BV', start='Vught', to='Steigenberger Hotel Am Kanzleramt',
@@ -7376,6 +7454,23 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
 '''
 
 
+
+# ------------------------------------------------------------ progress ---
+
+_PROGRESS_T0 = time.time()
+PROGRESS_STAGE = ['']  # which map is being built ('kaart', 'print compleet', ...)
+
+
+def progress(msg):
+    """a timestamped line on stderr per build step, with the time since the
+    start and the process's peak memory, to follow a long build in its log"""
+    import resource
+    el = int(time.time() - _PROGRESS_T0)
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    stage = f"{PROGRESS_STAGE[0]}: " if PROGRESS_STAGE[0] else ''
+    print(f"[{time.strftime('%H:%M:%S')} +{el // 60:d}:{el % 60:02d} {rss:.0f}MB] {stage}{msg}",
+          file=sys.stderr, flush=True)
+
 DEST_ONLY_COLUMN = 'Alleen voor bestemming'
 
 
@@ -7418,6 +7513,129 @@ def workbook_without_destinations(xlsx_path, keys):
         return ids
 
     val = lambda row, head, col: row[head.index(col)].value if col in head else None
+
+    def splice_chain(name, f_id, f_name, t_id, t_name, group, gone):
+        """A -> n, n -> B (one in, one out, same river / country pair) with
+        n in `gone` becomes A -> B; rows still touching a gone node after
+        this (a source, a mouth, a confluence) are left for drop()"""
+        if name not in wb.sheetnames:
+            return
+        ws, head = rows(name)
+        c = {k: head.index(k) for k in (f_id, f_name, t_id, t_name, group)}
+        live = [r for r in ws.iter_rows(min_row=2) if r[0].value is not None]
+        ins, outs = defaultdict(list), defaultdict(list)
+        for r in live:
+            ins[r[c[t_id]].value].append(r)
+            outs[r[c[f_id]].value].append(r)
+        dead = []
+        for n in gone:
+            if len(ins[n]) != 1 or len(outs[n]) != 1:
+                continue
+            a, b = ins[n][0], outs[n][0]
+            if a[c[group]].value != b[c[group]].value or a[c[f_id]].value == b[c[t_id]].value:
+                continue
+            # a takes over b's end; b's end now has a coming in instead of b
+            nxt = b[c[t_id]].value
+            a[c[t_id]].value, a[c[t_name]].value = nxt, b[c[t_name]].value
+            ins[nxt] = [a if r is b else r for r in ins[nxt]]
+            ins[n], outs[n] = [], []
+            dead.append(b[0].row)
+        for row_no in sorted(dead, reverse=True):
+            ws.delete_rows(row_no)
+
+    def splice_roads(cands):
+        """a junction that only joined a dropped road (the Dreieck Neuenburg
+        without the A36) and now sits between two segments of one road,
+        A -> n -> B, goes: the two become one segment A -> B, with the
+        Points, Points of Interest and city sides of the second moved onto
+        it - so the road runs on through as it did before the junction was
+        added. A junction a kept destination routes over, a border crossing,
+        or one a river or border is tied to stays."""
+        ws, head = rows('Segments')
+        hc = {k: i for i, k in enumerate(head)}
+        live = [r for r in ws.iter_rows(min_row=2) if r[0].value is not None]
+        ws_j, hj = rows('Junctions')
+        jrow = {r[0].value: r for r in ws_j.iter_rows(min_row=2) if r[0].value is not None}
+        tied = set()
+        for name, col in (('River Segments', 'From ID'), ('River Segments', 'To ID'),
+                          ('Border Nodes', 'LinkedJunctionID')):
+            if name in wb.sheetnames:
+                w, h = rows(name)
+                tied |= {val(r, h, col) for r in w.iter_rows(min_row=2)}
+        routed = set()
+        for d in MAP_DESTINATIONS:
+            if d['key'] in keys:
+                continue
+            for name in [d.get('start'), d.get('to')] + list(d.get('via') or []) \
+                    + [v for alt in d.get('alternatives') or [] for v in alt]:
+                if name:
+                    routed.add(str(name).strip().lower())
+        num = lambda v: v if isinstance(v, (int, float)) else None
+        merged, dead = set(), []
+        for n in sorted(cands):
+            jr = jrow.get(n)
+            if jr is None or n in tied:
+                continue
+            if str(val(jr, hj, 'Junction type') or '').strip() == 'BorderCrossing':
+                continue
+            jname = str(val(jr, hj, 'Junction name') or '').strip().lower()
+            if any(jname == x or jname.startswith(x + ' (') for x in routed):
+                continue
+            ins = [r for r in live if r[hc['To ID']].value == n and r[0].row not in dead]
+            outs = [r for r in live if r[hc['From ID']].value == n and r[0].row not in dead]
+            if len(ins) != 1 or len(outs) != 1:
+                continue
+            a, b = ins[0], outs[0]
+            if a[hc['Road']].value != b[hc['Road']].value or a[hc['From ID']].value == b[hc['To ID']].value:
+                continue
+            ka, kb = num(a[hc['Distance (km)']].value), num(b[hc['Distance (km)']].value)
+            if not ka or not kb:
+                continue
+            ea, eb = a[0].value, b[0].value
+            for col in ('To ID', 'To name', 'Exit direction (To)'):
+                if col in hc:
+                    a[hc[col]].value = b[hc[col]].value
+            a[hc['Distance (km)']].value = round(ka + kb, 1)
+            if 'OSRM route afstand (km)' in hc:
+                oa, ob = num(a[hc['OSRM route afstand (km)']].value), num(b[hc['OSRM route afstand (km)']].value)
+                a[hc['OSRM route afstand (km)']].value = round(oa + ob, 1) if oa and ob else None
+            if 'Zoomniveau' in hc:
+                za, zb = num(a[hc['Zoomniveau']].value), num(b[hc['Zoomniveau']].value)
+                if za and zb:
+                    a[hc['Zoomniveau']].value = min(za, zb)
+            # the Points: along the joined length, b's after a's
+            wp, hp = rows('Points')
+            on = lambda e: [r for r in wp.iter_rows(min_row=2) if val(r, hp, 'Edge ID') == e]
+            top = max([num(val(r, hp, 'OrderOnSegment')) or 0 for r in on(ea)] or [0])
+            pc, oc, ec = hp.index('PositionOnEdge'), hp.index('OrderOnSegment'), hp.index('Edge ID')
+            for r in on(ea):
+                if num(r[pc].value) is not None:
+                    r[pc].value = round(r[pc].value * ka / (ka + kb), 4)
+            for r in on(eb):
+                r[ec].value = ea
+                if num(r[pc].value) is not None:
+                    r[pc].value = round((ka + r[pc].value * kb) / (ka + kb), 4)
+                if num(r[oc].value) is not None:
+                    r[oc].value = r[oc].value + top
+            if 'Points of Interest' in wb.sheetnames:
+                wi, hi = rows('Points of Interest')
+                for r in wi.iter_rows(min_row=2):
+                    if val(r, hi, 'Segment') == eb:
+                        r[hi.index('Segment')].value = ea
+            if 'City Labels' in wb.sheetnames:
+                wc, hcl = rows('City Labels')
+                if 'Kant' in hcl:
+                    for r in wc.iter_rows(min_row=2):
+                        ts = str(val(r, hcl, 'Kant') or '').split()
+                        if any(t.split(':')[0] == eb for t in ts):
+                            r[hcl.index('Kant')].value = ' '.join(
+                                ea + t[len(eb):] if t.split(':')[0] == eb else t for t in ts)
+            dead.append(b[0].row)
+            merged.add(n)
+        for row_no in sorted(dead, reverse=True):
+            ws.delete_rows(row_no)
+        return merged | drop('Junctions', lambda r, h: r[0].value in merged)
+
     ws, head = rows('Segments')
     ends = lambda rs: {val(r, head, c) for r in rs for c in ('From ID', 'To ID')}
     dropped_ends = ends(r for r in ws.iter_rows(min_row=2) if only_skipped(r, head))
@@ -7430,9 +7648,14 @@ def workbook_without_destinations(xlsx_path, keys):
     j_gone = drop('Junctions', lambda r, h: only_skipped(r, h)
                   or (r[0].value in dropped_ends and r[0].value not in still_used))
     p_gone = drop('Points', lambda r, h: val(r, h, 'Edge ID') in seg_gone)
+    j_gone |= splice_roads(dropped_ends - j_gone)
     rj_gone = drop('River Junctions', only_skipped)
     drop('Rivers', only_skipped)
-    river_gone_ends = p_gone | rj_gone
+    # a river (or border) runs on through a dropped node in the middle of
+    # its chain - a bridge or border crossing only there for a skipped
+    # destination - instead of getting a gap there
+    river_gone_ends = p_gone | rj_gone | j_gone
+    splice_chain('River Segments', 'From ID', 'From name', 'To ID', 'To name', 'River', river_gone_ends)
     drop('River Segments', lambda r, h: val(r, h, 'From ID') in river_gone_ends
          or val(r, h, 'To ID') in river_gone_ends)
     drop('Points of Interest', lambda r, h: only_skipped(r, h) or val(r, h, 'Segment') in seg_gone)
@@ -7444,6 +7667,7 @@ def workbook_without_destinations(xlsx_path, keys):
         return bool(edges) and all(e in seg_gone for e in edges)
     drop('City Labels', lambda r, h: only_skipped(r, h) or city_roads_gone(r, h))
     bn_gone = drop('Border Nodes', lambda r, h: only_skipped(r, h) or val(r, h, 'LinkedJunctionID') in j_gone)
+    splice_chain('Border Segments', 'FromBorderNodeID', 'FromName', 'ToBorderNodeID', 'ToName', 'CountryPair', bn_gone)
     drop('Border Segments', lambda r, h: val(r, h, 'FromBorderNodeID') in bn_gone
          or val(r, h, 'ToBorderNodeID') in bn_gone)
     drop('Ridge Segments', lambda r, h: val(r, h, 'From ID') in p_gone or val(r, h, 'To ID') in p_gone)
@@ -7545,6 +7769,7 @@ def main():
     if not args.no_tube_secondary:
         tube_style.add('Secondary')
     tube_angles = TUBE_ANGLES_RELAXED if args.tube_relaxed else None
+    PROGRESS_STAGE[0] = 'kaart (html)'; progress('start')
     map_html, map_stats = build_map(xlsx_path=args.xlsx, title=args.map_title, tube_angles=tube_angles,
                                     tube_style_hierarchies=tube_style)
 
@@ -7564,15 +7789,18 @@ def main():
 
     complete_svg = None
     if args.print_svg_complete:
+        PROGRESS_STAGE[0] = 'print compleet'; progress('start')
         complete_svg = print_version(set())
         with open(args.print_svg_complete, 'w', encoding='utf-8') as f:
             f.write(complete_svg)
     if args.print_svg or args.print_pdf:
+        PROGRESS_STAGE[0] = 'print standaard'; progress('start')
         print_svg = complete_svg if complete_svg is not None and not print_skip else print_version(print_skip)
         if args.print_svg:
             with open(args.print_svg, 'w', encoding='utf-8') as f:
                 f.write(print_svg)
         if args.print_pdf:
+            progress('pdf schrijven (cairosvg)')
             import cairosvg
             cairosvg.svg2pdf(bytestring=print_svg.encode('utf-8'), write_to=args.print_pdf)
 
@@ -7584,9 +7812,11 @@ def main():
                      title=args.route_title)]
     else:
         tabs = ROUTE_TABS
+    PROGRESS_STAGE[0] = 'routes'; progress('start')
     routes, route_stats = [], []
     for tab in tabs:
         branches = [] if args.no_default_branches else tab.get('branches')
+        progress(f"tab naar {tab['to']}")
         graph_html, graph_stats = build_graph_page(
             args.xlsx, tab.get('from', args.start_name), tab['to'], args.margin, tab.get('title'),
             args.branches_per_leg, args.min_novel_km, tab.get('via') or [], args.orientation, branches)
@@ -7596,6 +7826,7 @@ def main():
     route_svg_files = []
     if args.route_svg_dir:
         for tab in ROUTE_SVGS:
+            progress(f"route-svg naar {tab['to']}")
             graph_html, graph_stats = build_graph_page(
                 args.xlsx, tab.get('from', args.start_name), tab['to'], args.margin, tab.get('title'),
                 args.branches_per_leg, args.min_novel_km, tab.get('via') or [], args.orientation,
@@ -7615,12 +7846,14 @@ def main():
                         ('Complete kaart als SVG (alle bestemmingen)', args.print_svg_complete)] + route_svg_files:
         if path and os.path.dirname(os.path.abspath(path)) == out_dir:
             downloads.append((label, os.path.basename(path)))
+    PROGRESS_STAGE[0] = ''; progress('html schrijven')
     page = combine_pages(map_html, routes, map_tab='Kaart', page_title=args.map_title, downloads=downloads)
     with open(args.output, 'w', encoding='utf-8') as f:
         f.write(page)
 
     print(json.dumps({'output': args.output, 'map': map_stats, 'routes': route_stats},
                      indent=2, default=str, ensure_ascii=False))
+    progress('klaar')
 
 
 if __name__ == '__main__':

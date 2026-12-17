@@ -24,12 +24,17 @@ if [ -d "$root/osm_extracts" ]; then
     fi
 fi
 
-echo "pre-commit: rebuilding holidays.html and the printable map (a few minutes) ..."
-if ! python3 "$root/mapmaking.py" --output "$root/holidays.html" \
+# the build's progress (a timestamped line per step) goes to the terminal and to
+# .git/build.log as well, so a long build can be followed from elsewhere with
+#   tail -f .git/build.log
+log="$(git rev-parse --git-dir)/build.log"
+echo "pre-commit: rebuilding holidays.html and the printable map (follow it with: tail -f $log) ..."
+{ python3 "$root/mapmaking.py" --output "$root/holidays.html" \
         --print-svg "$root/holidays-kaart.svg" --print-pdf "$root/holidays-kaart.pdf" \
         --print-paper 4A0 --print-orientation portrait --route-svg-dir "$root" \
-        --print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,ho,roma,berlijn,berlijnborne \
-        --print-svg-complete "$root/holidays-complete.svg" > /dev/null; then
+        --print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,santenay,ho,roma,grandboisborne,berlijn,berlijnborne \
+        --print-svg-complete "$root/holidays-complete.svg" 2>&1 > /dev/null; echo $? > "$log.status"; } | tee "$log" >&2
+if [ "$(cat "$log.status")" != 0 ]; then
     echo "pre-commit: mapmaking.py failed, commit stopped (use --no-verify to commit without the page)." >&2
     exit 1
 fi

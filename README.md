@@ -43,9 +43,9 @@ These two focus on the Alps and leave out the destinations in France, Italy
 and England (le Voconce, Alpe d'Huez, Grand Bois, La Petite Brenne, Rastignac,
 le Couderc, L'Eglantière, Lac des Trois Vallées, Chaudeau, La Taillade, La Chamarade,
 Domaine d'Enriou, Le Betulle,
-Brighton Sun Club and Southleigh Manor) and the destinations Ho (Esbjerg),
-Rome and Berlin:
-`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,ho,roma,berlijn,berlijnborne`); **`holidays-complete.svg`** is
+Brighton Sun Club, Southleigh Manor and Camping de Santenay) and the destinations Ho (Esbjerg),
+Rome, Grand Bois (from Borne) and Berlin:
+`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,santenay,ho,roma,grandboisborne,berlijn,berlijnborne`); **`holidays-complete.svg`** is
 the same print map with every destination (`--print-svg-complete`). The page
 itself (`holidays.html`) always has every destination. The page links to all three under
 **Weergave → Downloaden**, and they are published at
@@ -58,9 +58,18 @@ standalone SVGs, **`route-vught-berwang.svg`** and **`route-vught-serfaus.svg`**
 with fuel stations, bridges and tunnels (with length), distances and points of
 interest switched on; they are linked under Downloaden too, and published at
 https://theamion.github.io/Maps/route-vught-berwang.svg and
-https://theamion.github.io/Maps/route-vught-serfaus.svg. A commit now
-takes a few minutes, because the hook builds the page and the print version. So a normal commit and
-push (also from VS Code) updates the page, usually live within a minute or two.
+https://theamion.github.io/Maps/route-vught-serfaus.svg. A commit takes
+a while (well over an hour on a slow laptop), because the hook builds the page,
+both print versions and the PDF. So a normal commit and push (also from VS Code)
+updates the page, usually live within a minute or two after the push.
+
+The build writes a timestamped line per step to stderr: the time, the time since
+the start, the peak memory, which map (`kaart (html)`, `print compleet`, `print
+standaard`) and the step (reading the workbook, drawing, rivers, ridges, border
+routing, label placement, the PDF, the route tabs). A ridge or border line that
+takes over a minute is named. The hook copies these lines to `.git/build.log`, so
+a commit's build can be followed from another terminal with
+`tail -f .git/build.log`.
 
 - In a new clone, turn the hook on once with `git config core.hooksPath githooks`.
 - Skip it for one commit with `git commit --no-verify`.
@@ -223,7 +232,7 @@ up the B186 from Haiming-Ötztal; in the Alps, so also on the standard print
 map), Bad Bentheim, Soete Haert,
 Wirfttal, Coffee Ride, le Voconce, Alpe d'Huez, Grand Bois, La Petite Brenne,
 Rastignac, le Couderc, L'Eglantière, Lac des Trois Vallées, Chaudeau, La Taillade,
-La Chamarade, Domaine d'Enriou, Le Betulle, Brighton Sun Club and Southleigh Manor (off). Each is a toggle in Weergave (and in the
+La Chamarade, Domaine d'Enriou, Le Betulle, Brighton Sun Club, Southleigh Manor and Camping de Santenay (off). Each is a toggle in Weergave (and in the
 map's own button panel). A destination's routes are its main route (the
 shortest one from Vught, through `via` in order: Serfaus via Lindau) and one
 route per chain in `alternatives`: the shortest route from Vught through that
@@ -312,7 +321,12 @@ Manor (naturist holiday club in St Columb Major, Cornwall) continues on the
 M25 to Thorpe, the M3, the A303 past Stonehenge, the M5 to Exeter and the A30
 to Highgate Hill.
 
-Three destinations start in Borne. Ho Ferie- og Aktivitetscenter (`ho`, a
+Camping de Santenay (`santenay`, Rue des Sources, Santenay, Côte-d'Or) follows the
+route to le Voconce as far as the A31/A6 at Beaune, then takes the A6 to exit
+24.1 Beaune-Centre and the D974 past Pommard, Meursault and
+Chassagne-Montrachet (Segment E0471, Road D974).
+
+Four destinations start in Borne. Ho Ferie- og Aktivitetscenter (`ho`, a
 holiday park with 90 holiday houses in Ho, the park nearest to Esbjerg) takes
 the A30 to the Lotter Kreuz, the A1 past Bremen to the Buchholzer Dreieck, the
 A261 and the A7 through the Elbtunnel and over the Rader Hochbrücke to the
@@ -324,6 +338,14 @@ Berlin (Steigenberger Hotel Am Kanzleramt) has two keys: `berlijnborne` from
 Borne (A30 past Osnabrück, the A2 past Hannover and Magdeburg, the A10 and the
 AVUS), and `berlijn` from Vught, whose shortest way on the map joins it over
 Arnhem and the A30; the A2 from the Ruhr past Bielefeld is its alternative.
+Grand Bois from Borne (`grandboisborne`) goes through Mulhouse: the A3 to
+Frankfurt, the A5 past Karlsruhe and Freiburg to the Dreieck Neuenburg, the A36
+over the Rhine (border crossing Neuenburg/Ottmarsheim, which is also the bridge
+and sits in the Rhein chain, like Kiefersfelden/Kufstein in the Inn chain) to
+the A35/A36 interchange at Mulhouse and the A36 (La Comtoise) past Belfort,
+Besançon and Dole to Beaune, then the A6 and A46 like Grand Bois from Vught.
+Its alternative is the A35 through Alsace (over Trier, Saarbrücken and
+Strasbourg).
 Their bridges, tunnels and fuel stations come from the local OpenStreetMap
 extracts along the real route (OSRM): a fuel station only where an
 `amenity=fuel` belongs to a motorway services area, never a rest area without
@@ -336,12 +358,17 @@ Everything that exists only for some destinations has their keys in the
 Rivers, River Junctions, Points of Interest, City Labels and Border Nodes:
 the French roads have `voconce`, `alpedhuez` or both, and so on for
 `grandbois`, `petitebrenne`, `rastignac`, `couderc`, `eglantiere`, `lectoure`,
-`chaudeau`, `taillade`, `chamarade`, `enriou`, `betulle`, `brighton`, `southleigh`, `ho`, `roma`,
+`chaudeau`, `taillade`, `chamarade`, `enriou`, `betulle`, `brighton`, `southleigh`, `santenay`, `ho`, `roma`, `grandboisborne`,
 `berlijn` and `berlijnborne`. `--skip-destination
 voconce,alpedhuez` builds the map without them: it works on a copy of the
 workbook without the rows whose column lists only skipped keys, and without
 what depends on them (junctions no remaining segment reaches, Points on a
-dropped segment, river, border and ridge segments with a dropped end,
+dropped segment, river, border and ridge segments with a dropped end - except
+that a river or border runs on straight through a dropped node in the middle of
+its chain, such as a bridge or border crossing only there for a skipped
+destination, so it gets no gap; and a junction that only joined a dropped
+road and now sits between two segments of one road (the Dreieck Neuenburg on
+the A5 without the A36) goes, its two segments joined into one -,
 NaturalRegions rows of a dropped junction). Rows with an empty column are
 always kept. Without the option, the whole map is built. `--print-skip-destination`
 does the same for the print SVG/PDF only; the pre-commit hook uses it to keep
