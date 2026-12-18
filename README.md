@@ -326,6 +326,21 @@ route to le Voconce as far as the A31/A6 at Beaune, then takes the A6 to exit
 24.1 Beaune-Centre and the D974 past Pommard, Meursault and
 Chassagne-Montrachet (Segment E0471, Road D974).
 
+Three more corridors are alternatives for these destinations. To the east of
+France (le Voconce, Alpe d'Huez, Grand Bois, La Chamarade, Domaine d'Enriou,
+Santenay; their main routes are pinned through Brussel with `via` 'Leonard'):
+the A26/E25 through the Ardennes (Liège, Baraque de Fraiture, Bastogne) to the
+E411 at Léglise, and the route via Reims (the A1 to the A1/A26 interchange at
+Arras, the A26 past Saint-Quentin, Laon and Reims to Troyes, the A5 to Langres).
+To the Dordogne, L'Eglantière and Lac des Trois Vallées: around Paris via
+Rouen (the A1 to the A1/A29 interchange at Péronne, the A29 past Amiens, the
+A28 through Rouen and past Alençon and Le Mans to the A10 north of Tours).
+L'Eglantière and Lac des Trois Vallées can also take the A10 on past Poitiers,
+Niort and Saintes to Bordeaux, the rocade (A630) over the Garonne and the A62
+past Agen. Le Betulle has a fourth alternative over the San Bernardino: the
+A13 from Oberriet past Chur and through the San Bernardino tunnel to
+Bellinzona, where it joins the Gotthard route.
+
 Four destinations start in Borne. Ho Ferie- og Aktivitetscenter (`ho`, a
 holiday park with 90 holiday houses in Ho, the park nearest to Esbjerg) takes
 the A30 to the Lotter Kreuz, the A1 past Bremen to the Buchholzer Dreieck, the

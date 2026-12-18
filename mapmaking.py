@@ -5591,6 +5591,9 @@ _ALT_A6_A7 = ["Walldorf", "Weinsberg", "Feuchtwangen/Crailsheim"]            # A
 _ALT_A81 = ["Weinsberg", "Leonberg"]                                          # A6/A81/A8
 _ALT_A3_A7 = ["Kerpen", "Köln-West", "Frankfurter Kreuz", "Biebelried",
               "Feuchtwangen/Crailsheim", "Ulm/Elchingen"]                     # bovenlangs: A4/A3/A7
+_ALT_ARDENNES = ["Baraque de Fraiture", "Léglise (E25/E411)"]                 # Luik - A26/E25 - Bastogne
+_ALT_REIMS = ["Arras (A1/A26)", "Troyes (A26/A5)"]                            # Lille - A26 - Reims - A5
+_ALT_ROUEN = ["Péronne (A1/A29)", "Neufchâtel-en-Bray", "Tours-Nord"]         # A29 - A28 Rouen/Le Mans - A10
 MAP_DESTINATIONS = [
     dict(key='berwang', label='Berwang', sym='Be', start='Vught', to='Berwang', default=True,
          alternatives=[_ALT_A6_A7, _ALT_A81, _ALT_A3_A7]),
@@ -5607,43 +5610,56 @@ MAP_DESTINATIONS = [
     dict(key='coffeeride', label='Coffee Ride', sym='CR', start='Vught', to='Coffee Ride', default=False),
     # France: only built in full (--skip-destination voconce,alpedhuez leaves them out entirely)
     dict(key='voconce', label='le Voconce', sym='LV', start='Vught', to='le Voconce', default=False,
-         via=['Metz-Nord', 'Les Échets', 'Ternay'],      # A46 east of Lyon: the signposted through route
-         alternatives=[["Metz-Nord", "Lyon-Perrache"]]),  # through Lyon (Fourvière tunnel), a little shorter
+         via=['Leonard', 'Metz-Nord', 'Les Échets', 'Ternay'],   # Brussel - E411; A46 east of Lyon
+         alternatives=[["Leonard", "Metz-Nord", "Lyon-Perrache"],    # through Lyon (Fourvière tunnel), a little shorter
+                       _ALT_ARDENNES + ['Les Échets', 'Ternay'], _ALT_REIMS + ['Les Échets', 'Ternay']]),
     dict(key='alpedhuez', label="Alpe d'Huez", sym='AH', start='Vught', to="Alpe d'Huez", default=False,
-         via=['Metz-Nord', 'Les Échets'],                                               # A6, A46, A432
-         alternatives=[["Metz-Nord", "Dijon (A31", "Bourg-en-Bresse", "Pont-d'Ain"]]),  # A39/A40/A42
+         via=['Leonard', 'Metz-Nord', 'Les Échets'],                                    # E411, A6, A46, A432
+         alternatives=[["Leonard", "Metz-Nord", "Dijon (A31", "Bourg-en-Bresse", "Pont-d'Ain"],   # A39/A40/A42
+                       _ALT_ARDENNES + ['Les Échets'], _ALT_REIMS + ['Les Échets']]),
     dict(key='grandbois', label='Grand Bois', sym='GB', start='Vught', to='Grand Bois', default=False,
-         via=['Metz-Nord', 'Les Échets', 'Ternay']),                                    # A46 east of Lyon
+         via=['Leonard', 'Metz-Nord', 'Les Échets', 'Ternay'],                                     # A46 east of Lyon
+         alternatives=[_ALT_ARDENNES + ['Les Échets', 'Ternay'], _ALT_REIMS + ['Les Échets', 'Ternay']]),
     # west of France: Antwerpen - E17 - Lille - A1 - Paris (A3/A86) - A10 - A71 - A20
     dict(key='petitebrenne', label='La Petite Brenne', sym='PB', start='Vught', to='La Petite Brenne', default=False),
     # the Dordogne: main route over Vierzon and the A20; the alternative the A10 on to Poitiers and the N10 to
     # Angoulême, then the D939 to Périgueux (Rastignac), via Ribérac and Mussidan (le Couderc) or the D674 (Chaudeau)
     dict(key='rastignac', label='Rastignac', sym='Ra', start='Vught', to='Château de Rastignac', default=False,
-         via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'Périgueux-Est']]),
+         via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'Périgueux-Est'],
+                                                  _ALT_ROUEN + ['Poitiers-Sud', 'Périgueux-Est']]),
     dict(key='couderc', label='le Couderc', sym='LC', start='Vught', to='le Couderc', default=False,
-         via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'Mussidan (A89']]),
-    dict(key='eglantiere', label="L'Eglantière", sym='LE', start='Vught', to="L'Eglantière", default=False),
-    dict(key='lectoure', label='Lac des Trois Vallées', sym='TV', start='Vught', to='Lac des Trois Vallées', default=False),
+         via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'Mussidan (A89'],
+                                                  _ALT_ROUEN + ['Poitiers-Sud', 'Mussidan (A89']]),
+    # alternatives: the A10 on past Poitiers to Bordeaux and the A62 (also via Rouen and Le Mans)
+    dict(key='eglantiere', label="L'Eglantière", sym='LE', start='Vught', to="L'Eglantière", default=False,
+         alternatives=[['Poitiers-Sud', 'Bordeaux-Lormont'], _ALT_ROUEN + ['Bordeaux-Lormont']]),
+    dict(key='lectoure', label='Lac des Trois Vallées', sym='TV', start='Vught', to='Lac des Trois Vallées', default=False,
+         alternatives=[['Poitiers-Sud', 'Bordeaux-Lormont'], _ALT_ROUEN + ['Bordeaux-Lormont']]),
     # A89 on past La Bachellerie and Périgueux to Montpon-Ménestérol
     dict(key='chaudeau', label='Chaudeau', sym='DC', start='Vught', to='Chaudeau', default=False,
-         via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'La Couronne']]),
+         via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'La Couronne'],
+                                                  _ALT_ROUEN + ['Poitiers-Sud', 'La Couronne']]),
     # A71 on from Vierzon to Clermont-Ferrand, the A75 to Saint-Flour
     dict(key='taillade', label='La Taillade', sym='Ta', start='Vught', to='La Taillade', default=False),
     # the A7 south of Valence: Montélimar-Sud, and on to Sénas for the Verdon (D561, A51)
     dict(key='chamarade', label='La Chamarade', sym='Cm', start='Vught', to='La Chamarade', default=False,
-         via=['Metz-Nord', 'Les Échets', 'Ternay']),
+         via=['Leonard', 'Metz-Nord', 'Les Échets', 'Ternay'],
+         alternatives=[_ALT_ARDENNES + ['Les Échets', 'Ternay'], _ALT_REIMS + ['Les Échets', 'Ternay']]),
     dict(key='enriou', label="Domaine d'Enriou", sym='DE', start='Vught', to="Domaine d'Enriou", default=False,
-         via=['Metz-Nord', 'Les Échets', 'Ternay']),
+         via=['Leonard', 'Metz-Nord', 'Les Échets', 'Ternay'],
+         alternatives=[_ALT_ARDENNES + ['Les Échets', 'Ternay'], _ALT_REIMS + ['Les Échets', 'Ternay']]),
     # Italy: over the Gotthard (A2), through the Fréjus tunnel (A43/A32) about as far, or through
     # Austria over the Reschenpass (Vinschgau, A22, SR450 Affi - Peschiera, A4 past Milano)
     dict(key='betulle', label='Le Betulle', sym='LB', start='Vught', to='Le Betulle', default=False,
          via=['Verzweigung Augst'],
-         alternatives=[["Metz-Nord", "Chambéry"], ["Reschenpass", "Meran", "Bozen Süd", "Affi"]]),
+         alternatives=[["Leonard", "Metz-Nord", "Chambéry"], ["Reschenpass", "Meran", "Bozen Süd", "Affi"],
+                       ["Kriessern", "Bellinzona-Nord"]]),                    # A13 San Bernardino
     # England: E40 to Calais, the ferry to Dover, M20/M26/M25
     dict(key='brighton', label='Brighton Sun Club', sym='BS', start='Vught', to='Brighton Sun Club', default=False),
     dict(key='southleigh', label='Southleigh Manor', sym='SM', start='Vught', to='Southleigh Manor', default=False),
     # Burgundy: to the A31/A6 at Beaune, then the D974 past Meursault to Santenay
-    dict(key='santenay', label='Camping de Santenay', sym='Sa', start='Vught', to='Camping de Santenay', default=False),
+    dict(key='santenay', label='Camping de Santenay', sym='Sa', start='Vught', to='Camping de Santenay', default=False, via=['Leonard'],
+         alternatives=[_ALT_ARDENNES, _ALT_REIMS]),
     # from Borne: Denmark (A1 past Bremen, A7 through the Elbtunnel, E45, E20) and
     # Rome (the Gotthard, then the A1 from Milano past Bologna and Firenze)
     dict(key='ho', label='Ho Feriecenter (Esbjerg)', sym='Ho', start='Borne', to='Ho Ferie- og Aktivitetscenter',
