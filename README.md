@@ -341,6 +341,21 @@ past Agen. Le Betulle has a fourth alternative over the San Bernardino: the
 A13 from Oberriet past Chur and through the San Bernardino tunnel to
 Bellinzona, where it joins the Gotthard route.
 
+The A89 runs complete from Bordeaux to Lyon: the N89 from the eastern rocade
+(N230) at Artigues to Arveyres, the A89 over the Dordogne (Viaduc du Mascaret)
+and the Isle past Libourne to Montpon-Ménestérol, and on the other side from
+Balbigny over the Loire and through the Violay tunnel past Tarare to the A6 at
+Limonest. Clermont-Ferrand is connected to Troyes along the fastest route: the
+A71 to Montmarault, the A79 (RCEA) past Moulins to Digoin, the N79, N70 and N80
+past Paray-le-Monial and Montceau-les-Mines to the A6 at Chalon-Sud, then the
+A6, A31 and A5 past Beaune and Langres. No destination's route changes with
+them; they show with the destinations of the roads they join. Their geometry
+and distances come from the local road cache: the shortest path over the OSM
+ways of the road number (an OSRM route between two points on a dual
+carriageway often turns at the next exit and back). The eastern Bordeaux rocade
+is the N230 (and the A630 south of the Pont François-Mitterrand), so the N89
+meets it between the A10 at Lormont and the A62 junction.
+
 Four destinations start in Borne. Ho Ferie- og Aktivitetscenter (`ho`, a
 holiday park with 90 holiday houses in Ho, the park nearest to Esbjerg) takes
 the A30 to the Lotter Kreuz, the A1 past Bremen to the Buchholzer Dreieck, the
