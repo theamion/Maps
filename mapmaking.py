@@ -37,7 +37,7 @@ import math
 import os
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import deque, Counter, defaultdict
 
 import networkx as nx
 from openpyxl import load_workbook
@@ -629,6 +629,25 @@ LOCAL_ROAD_COLOUR = "#8A8A85"
 FERRY_COLOUR = "#2E86C1"
 FERRY_DASH = "8,6"
 
+# Colours that belong to what is NOT a road - land, sea, rivers, borders,
+# mountain ridges, nature areas, the coast. No road gets one of these, nor a
+# colour that looks like one (MAP_PALETTE below drops those), and every road
+# colour stands out against the land (contrast >= ROAD_MIN_CONTRAST).
+LAND_TINTS = ['#F5F9F0', '#ECF4E4', '#F3F6E6', '#E8F2EA']   # the countries, neighbours never the same
+SEA_COLOUR = '#E2EEF8'
+RIVER_COLOUR = '#7FB8E0'
+BORDER_COLOUR = '#7D3C8C'      # country border: a violet dash-dot line...
+BORDER_BAND = '#E3CDE8'        # ...on a pale violet band
+NATURE_FILL = '#D2E6C3'
+NATURE_EDGE = '#A9CC94'
+NON_ROAD_COLOURS = {
+    'land': LAND_TINTS, 'sea': [SEA_COLOUR, '#3F7FB5'], 'river': [RIVER_COLOUR, '#1F5FA8', '#185FA5'],
+    'coast': ['#D8C08A', '#6FA8D6'], 'ridge': ['#8C6A43'], 'border': [BORDER_COLOUR, BORDER_BAND],
+    'nature': [NATURE_FILL, NATURE_EDGE, '#4B7A3C'],
+}
+ROAD_MIN_LAB_DISTANCE = 22.0   # CIE ΔE76 a road colour keeps from every colour above
+ROAD_MIN_CONTRAST = 2.4        # WCAG contrast of a road line against the land and nature fills
+
 
 
 # Labels on the map carry no road or exit numbers: "Saran (A10/A71)" is
@@ -658,6 +677,26 @@ def strip_road_refs(name):
 
 # --------------------------------------------------------------- loading ---
 
+# Junctions sheet, optional: shift a junction on the schematic map only, its
+# real coordinates untouched - "N 0.3" = 0.3 normalised units (a tenth of a
+# degree is 1) to the north. For where three places lie on one line in
+# reality and their roads would run over each other (La Bachellerie, the
+# A89 and the D6089 to Rastignac).
+NUDGE_COLUMN = 'Schematische verschuiving'
+
+
+def parse_nudge(value):
+    bits = str(value or '').split()
+    if len(bits) != 2 or bits[0].lower() not in COMPASS_ANGLES:
+        return None
+    try:
+        d = float(bits[1].replace(',', '.'))
+    except ValueError:
+        return None
+    a = math.radians(COMPASS_ANGLES[bits[0].lower()])
+    return (d * math.cos(a), d * math.sin(a))
+
+
 def load_all(xlsx_path):
     wb = load_workbook(xlsx_path, data_only=True)
 
@@ -682,6 +721,7 @@ def load_all(xlsx_path):
             'jtype': row[idx.get('Junction type', -1)] if 'Junction type' in idx else 'Junction',
             'country': row[idx['Country']] if 'Country' in idx else None,
             'dest_only': row[idx[DEST_ONLY_COLUMN]] if DEST_ONLY_COLUMN in idx else None,
+            'nudge': parse_nudge(row[idx[NUDGE_COLUMN]]) if NUDGE_COLUMN in idx else None,
         }
 
     # Roads (canonical -> hierarchy/layout params)
@@ -1256,6 +1296,14 @@ def build_road_polylines(junctions, segments, pos, roads, tube_style_hierarchies
 
 # --------------------------------------------------------- border layout ---
 
+TO_EDGE_COLUMN = 'Naar kaartrand'
+
+
+def parse_compass_key(value):
+    v = str(value or '').strip().lower()
+    return v if v in COMPASS_ANGLES else None
+
+
 def build_border_polylines(wb, pos, junctions, river_pos=None):
     """Section 5/9: borders as an independent orthogonal (90-degree-only)
     network, drawn between Border Node positions (reusing a road Junction
@@ -1287,6 +1335,9 @@ def build_border_polylines(wb, pos, junctions, river_pos=None):
             'name': row[idx['Name']], 'type': row[idx['BorderNodeType']],
             'lat': row[idx.get('Latitude')], 'lon': row[idx.get('Longitude')],
             'river': linked_r, 'junction': linked_j,
+            # a border or coast that stops here goes on to the map's edge
+            # this way (N/E/S/W) - for the land and sea colours only
+            'to_edge': parse_compass_key(row[idx[TO_EDGE_COLUMN]]) if TO_EDGE_COLUMN in idx else None,
             'dest': {k.strip() for k in str(row[idx[DEST_ONLY_COLUMN]] or '').split(',') if k.strip()}
                     if DEST_ONLY_COLUMN in idx else set(),
         }
@@ -1524,6 +1575,46 @@ def complementary_colour(hexcolor):
     hue, light, sat = colorsys.rgb_to_hls(r, g, b)
     r2, g2, b2 = colorsys.hls_to_rgb((hue + 0.5) % 1.0, light, sat)
     return f"#{int(round(r2*255)):02X}{int(round(g2*255)):02X}{int(round(b2*255)):02X}"
+
+
+def relative_luminance(hexcolor):
+    h = hexcolor.lstrip('#')
+    r, g, b = (_srgb_to_linear(int(h[i:i+2], 16)) for i in (0, 2, 4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast_ratio(c1, c2):
+    a, b = sorted((relative_luminance(c1), relative_luminance(c2)), reverse=True)
+    return (a + 0.05) / (b + 0.05)
+
+
+def road_palette(palette=None):
+    """PALETTE without the colours that look like a non-road feature (river,
+    sea, border, ridge, nature, coast, land) or that hardly show against the
+    land; NAVY_BLUE stays (pinned roads)."""
+    reserved = [hex_to_lab(c) for cs in NON_ROAD_COLOURS.values() for c in cs]
+    backgrounds = LAND_TINTS + [NATURE_FILL]
+    return [c for c in (palette or PALETTE)
+            if min(lab_distance(hex_to_lab(c), r) for r in reserved) >= ROAD_MIN_LAB_DISTANCE
+            and min(contrast_ratio(c, bg) for bg in backgrounds) >= ROAD_MIN_CONTRAST]
+
+
+def shield_text_colour(colour, tint=0.22, paper='#FAFAF7'):
+    """Text on a road-number shield (the road's colour at `tint` over the
+    paper): the road colour itself, darkened until it reads (contrast 4.5)."""
+    def blend(c, a):
+        h, p = c.lstrip('#'), paper.lstrip('#')
+        return '#' + ''.join(f'{round(int(h[i:i+2], 16) * a + int(p[i:i+2], 16) * (1 - a)):02X}' for i in (0, 2, 4))
+    bg = blend(colour, tint)
+    h = colour.lstrip('#')
+    hue, light, sat = colorsys.rgb_to_hls(*(int(h[i:i+2], 16) / 255 for i in (0, 2, 4)))
+    while light > 0.05:
+        r, g, b = colorsys.hls_to_rgb(hue, light, sat)
+        c = f'#{round(r*255):02X}{round(g*255):02X}{round(b*255):02X}'
+        if contrast_ratio(c, bg) >= 4.5:
+            return c
+        light -= 0.04
+    return '#1A1A1A'
 
 
 def road_importance(segments):
@@ -2122,6 +2213,17 @@ def junction_circle_svg(cx, cy, jtype, tier, colours_here=None):
         return "\n".join(parts)
     return (f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" '
             f'fill="white" stroke="#2C2C2A" stroke-width="{ow:.1f}"/>')
+
+
+def destination_symbol_svg(cx, cy, tier='Large'):
+    """A holiday destination: a circle inside a square."""
+    style = TIER_STYLE.get(tier, TIER_STYLE['Large'])
+    r, ow = style['radius_px'], style['outline_px']
+    h = r + ow * 1.6 + 2.2
+    return (f'<rect x="{cx - h:.1f}" y="{cy - h:.1f}" width="{2 * h:.1f}" height="{2 * h:.1f}" rx="1.2" '
+            f'fill="white" stroke="#1A1A18" stroke-width="{ow:.1f}"/>'
+            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="white" stroke="#1A1A18" stroke-width="{ow:.1f}"/>'
+            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r * 0.38:.1f}" fill="#1A1A18"/>')
 
 
 RIVER_BORDER_LIGHT = "#A9D3F2"   # river border crossing: light-blue half
@@ -2770,6 +2872,111 @@ SEA_LABEL_COLOUR = "#3F7FB5"
 SEA_LABEL_FONT = 22
 
 
+# countries in the language of the country itself, for the names along the
+# borders (Belgium and Switzerland in each of their languages)
+BORDER_BAND_WIDTH = 7.0
+BORDER_LINE_WIDTH = 1.8
+BORDER_DASH = '9,3,2,3'
+BORDER_LABEL_FONT = 8.0       # the country names along a border
+BORDER_LABEL_MIN = 2.5        # normalised units: a shorter border stretch gets no names
+BORDER_LABEL_EVERY = 14.0     # ...and a longer one a pair of names per this length
+COUNTRY_NAMES = {
+    'NL': 'Nederland', 'BE': 'België · Belgique', 'LU': 'Lëtzebuerg', 'DE': 'Deutschland',
+    'FR': 'France', 'CH': 'Schweiz · Suisse · Svizzera', 'AT': 'Österreich', 'IT': 'Italia',
+    'DK': 'Danmark', 'UK': 'United Kingdom',
+}
+LAND_RASTER_MAX = 2000        # the land/sea tint image: at most this many pixels along its longer side
+
+
+def colour_countries(adjacent):
+    """A LAND_TINTS index per country, neighbours (a shared border) never
+    the same: greedy, most neighbours first, deterministic."""
+    countries = sorted(set(adjacent) | {c for ns in adjacent.values() for c in ns},
+                       key=lambda c: (-len(adjacent.get(c, ())), c))
+    out = {}
+    for c in countries:
+        taken = {out[n] for n in adjacent.get(c, ()) if n in out}
+        out[c] = next(i for i in range(len(LAND_TINTS) + 8) if i not in taken) % len(LAND_TINTS)
+    return out
+
+
+def land_raster(width, height, barriers, country_seeds, sea_seeds, adjacent):
+    """The land, country by country in its own tint, and the sea, as one
+    small image under everything: the borders, the coast and their
+    continuations to the map's edge are drawn as walls, every enclosed area
+    is filled from the junctions in it (their Country decides whose it is)
+    or from just off the coast's water side (the sea). Returns (data-URI
+    PNG, lookup(x, y) -> country code / 'SEA' / None, tint per country)."""
+    import base64, io
+    from PIL import Image, ImageDraw, ImageFilter
+    k = LAND_RASTER_MAX / max(width, height)
+    W, H = max(1, int(math.ceil(width * k))), max(1, int(math.ceil(height * k)))
+    img = Image.new('L', (W, H), 0)
+    draw = ImageDraw.Draw(img)
+    for poly in barriers:
+        if len(poly) >= 2:
+            draw.line([(x * k, y * k) for x, y in poly], fill=255, width=2)
+    votes = defaultdict(Counter)
+    nxt = [1]
+
+    def seed(x, y, what, weight=1):
+        px, py = int(x * k), int(y * k)
+        if not (0 <= px < W and 0 <= py < H):
+            return
+        v = img.getpixel((px, py))
+        if v == 255:
+            return
+        if v == 0:
+            if nxt[0] >= 250:
+                return
+            ImageDraw.floodfill(img, (px, py), nxt[0])
+            v = nxt[0]
+            nxt[0] += 1
+        votes[v][what] += weight
+    for x, y in sea_seeds:
+        seed(x, y, 'SEA', 3)
+    for x, y, c in country_seeds:
+        seed(x, y, c)
+    owner = {v: cnt.most_common(1)[0][0] for v, cnt in votes.items()}
+    tint_idx = colour_countries(adjacent)
+    tints = {c: LAND_TINTS[tint_idx.get(c, 0)] for c in set(owner.values()) if c != 'SEA'}
+    # the walls themselves take the colour of the area beside them
+    mask = img.point(lambda v: 255 if v == 255 else 0)
+    grown = img.point(lambda v: 0 if v == 255 else v).filter(ImageFilter.MaxFilter(5))
+    img = Image.composite(grown, img, mask)
+    pal = [0] * 768
+    rgb = lambda h: [int(h[i:i + 2], 16) for i in (1, 3, 5)]
+    for v in range(256):
+        c = owner.get(v)
+        pal[v * 3:v * 3 + 3] = rgb(SEA_COLOUR if c == 'SEA' else tints.get(c, LAND_TINTS[0]))
+    buf = io.BytesIO()
+    img_p = Image.frombytes('P', img.size, img.tobytes())
+    img_p.putpalette(pal)
+    img_p.save(buf, format='PNG', optimize=True)
+    uri = 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode('ascii')
+
+    def lookup(x, y):
+        px, py = int(x * k), int(y * k)
+        if not (0 <= px < W and 0 <= py < H):
+            return None
+        return owner.get(img.getpixel((px, py)))
+    return uri, lookup, tints
+
+
+def ray_to_edge(p, direction, width, height):
+    """The point where a ray from p (screen units) in a compass direction
+    (COMPASS_ANGLES) leaves the canvas."""
+    a = math.radians(COMPASS_ANGLES[direction])
+    dx, dy = math.cos(a), math.sin(a)
+    ts = []
+    if dx > 1e-9: ts.append((width - p[0]) / dx)
+    if dx < -1e-9: ts.append(-p[0] / dx)
+    if dy > 1e-9: ts.append((height - p[1]) / dy)
+    if dy < -1e-9: ts.append(-p[1] / dy)
+    t = max(0.0, min(ts)) if ts else 0.0
+    return (p[0] + dx * t, p[1] + dy * t)
+
+
 def offset_polyline(pts, d):
     """pts moved d to the right of their direction (SVG coordinates, y down:
     'right' seen walking along the line), corners mitred"""
@@ -2970,27 +3177,128 @@ def load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat):
     return cities
 
 
-def load_natural_regions(wb):
+def road_anchor(gx, gy, geo_pos, segments, edge_geo=None):
+    """A hidden point tied to the road nearest to it (real geography): that
+    segment, how far along it the point lies (0-1) and how far to which side
+    (normalised units, + = right of From -> To in screen coordinates) - so
+    on the schematic map the point keeps its place beside the road as drawn
+    (anchored_point). The road's real course is its junctions plus the
+    bridges, tunnels and fuel stations on it (edge_geo: edge -> [(fraction,
+    x, y)]), not just the straight line between its ends: the A5 bends west
+    of that line, and the Black Forest's edge with it."""
+    best = None
+    for sg in segments:
+        a, b = geo_pos.get(sg['from']), geo_pos.get(sg['to'])
+        if not a or not b:
+            continue
+        course = [(0.0, a[0], a[1])] + sorted((edge_geo or {}).get(sg['edge_id'], [])) + [(1.0, b[0], b[1])]
+        for (f1, x1, y1), (f2, x2, y2) in zip(course, course[1:]):
+            dx, dy = x2 - x1, y2 - y1
+            L2 = dx * dx + dy * dy
+            if L2 < 1e-12:
+                continue
+            u = ((gx - x1) * dx + (gy - y1) * dy) / L2
+            if not 0.0 <= u <= 1.0:
+                continue
+            d = (dx * (gy - y1) - dy * (gx - x1)) / math.sqrt(L2)
+            if best is None or abs(d) < abs(best[2]):
+                best = (sg['edge_id'], f1 + (f2 - f1) * u, d)
+    return best
+
+
+def anchored_point(anchor, polylines):
+    """Where a road_anchor lies on the schematic map: at its share of the
+    road as drawn, at the same distance to the same side."""
+    eid, t, d = anchor
+    poly = polylines.get(eid)
+    if not poly or len(poly) < 2:
+        return None
+    (x, y), ang = point_at_fraction_on_polyline(poly, t)
+    ux, uy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+    return (x - uy * d, y + ux * d)
+
+
+def load_natural_regions(wb, geo_pos=None, pos=None, centre_lat=None, centre_lon=None, cos_lat=None, segments=None,
+                         points=None):
+    """NaturalRegions: one row per corner of an area's outline, in order
+    round the area ('Volgorde'). A corner is a junction (Junction name) - so
+    the outline moves along with the schematic map - or, between two of
+    them, a hidden point (Latitude/Longitude, no junction), placed between
+    the junctions around it like a city (city_schematic_pos). An area
+    without 'Volgorde' is the old style: a soft blob round its junctions."""
     if 'NaturalRegions' not in wb.sheetnames:
         return []
     ws = wb['NaturalRegions']
     header = [c.value for c in ws[1]]
     idx = {h: i for i, h in enumerate(header)}
-    if 'Region name' not in idx or 'Junction name' not in idx:
+    if 'Region name' not in idx:
         return []
+    col = lambda row, h: row[idx[h]] if h in idx else None
+    edge_geo = defaultdict(list)
+    for p in points or []:
+        if p.get('lat') is not None and p.get('lon') is not None and centre_lat is not None:
+            edge_geo[p['edge_id']].append((float(p['pos_on_edge']), (p['lon'] - centre_lon) * cos_lat * UNIT_PER_DEGREE,
+                                           (centre_lat - p['lat']) * UNIT_PER_DEGREE))
     regions, by_name = [], {}
     for row in ws.iter_rows(min_row=2, values_only=True):
-        name, jname = row[idx['Region name']], row[idx['Junction name']]
-        if not name or not jname:
+        name, jname = col(row, 'Region name'), col(row, 'Junction name')
+        lat, lon, order = col(row, 'Latitude'), col(row, 'Longitude'), col(row, 'Volgorde')
+        if not name or not (jname or (lat is not None and lon is not None)):
             continue
         if name not in by_name:
-            by_name[name] = dict(name=name, junctions=[])
+            by_name[name] = dict(name=name, junctions=[], corners=[], ordered=False,
+                                 # 'water' (a lake: the IJsselmeer) or nature (the default)
+                                 kind='water' if str(col(row, 'Soort') or '').strip().lower() == 'water' else 'nature',
+                                 dest=dest_keys_of(col(row, DEST_ONLY_COLUMN)))
             regions.append(by_name[name])
-        by_name[name]['junctions'].append(jname)
+        r = by_name[name]
+        if order is not None:
+            r['ordered'] = True
+        if jname:
+            r['junctions'].append(jname)
+            r['corners'].append((order or 0, 'J', jname))
+        elif geo_pos is not None:
+            gx = (lon - centre_lon) * cos_lat * UNIT_PER_DEGREE
+            gy = (centre_lat - lat) * UNIT_PER_DEGREE
+            r['corners'].append((order or 0, 'P', (city_schematic_pos(gx, gy, geo_pos, pos),
+                                                   road_anchor(gx, gy, geo_pos, segments or [], edge_geo))))
+    for r in regions:
+        r['corners'].sort(key=lambda c: c[0])
     return regions
 
 
-REGION_BLOB_FILL = "#DCEBD2"
+def rounded_polygon_path(pts, radius):
+    """Closed path through pts (screen units) with each corner rounded off
+    by up to `radius` (never more than 40% of either side)."""
+    n = len(pts)
+    if n < 3:
+        return ''
+    ins, outs = [], []
+    for i in range(n):
+        (px, py), (cx, cy), (nx, ny) = pts[i - 1], pts[i], pts[(i + 1) % n]
+        l1, l2 = math.hypot(cx - px, cy - py) or 1, math.hypot(nx - cx, ny - cy) or 1
+        d1, d2 = min(radius, 0.4 * l1), min(radius, 0.4 * l2)
+        ins.append((cx - (cx - px) / l1 * d1, cy - (cy - py) / l1 * d1))
+        outs.append((cx + (nx - cx) / l2 * d2, cy + (ny - cy) / l2 * d2))
+    d = [f'M {outs[0][0]:.1f} {outs[0][1]:.1f}']
+    for i in list(range(1, n)) + [0]:
+        d.append(f'L {ins[i][0]:.1f} {ins[i][1]:.1f} Q {pts[i][0]:.1f} {pts[i][1]:.1f} {outs[i][0]:.1f} {outs[i][1]:.1f}')
+    return ' '.join(d) + ' Z'
+
+
+def polygon_centroid(pts):
+    a = cx = cy = 0.0
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]):
+        k = x1 * y2 - x2 * y1
+        a += k
+        cx += (x1 + x2) * k
+        cy += (y1 + y2) * k
+    if abs(a) < 1e-9:
+        return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+    return cx / (3 * a), cy / (3 * a)
+
+
+REGION_BLOB_FILL = NATURE_FILL
 REGION_BLOB_PAD = 0.9       # normalised units of outward padding beyond the hull
 REGION_LABEL_COLOUR = "#4B7A3C"
 REGION_LABEL_FONT = 17
@@ -3060,22 +3368,51 @@ def smooth_closed_path(points):
     return " ".join(d)
 
 
-def region_blobs_svg(regions, junctions, pos, X, Y):
+def region_blobs_svg(regions, junctions, pos, X, Y, polylines=None):
     """Returns (fill_svg, label_svg): the blob fills (drawn first, under
     borders/rivers/roads) and their icon+name labels (drawn last, over
     roads, with a halo so they stay readable)."""
     name_to_id = {j.get('full_name') or j['name']: jid for jid, j in junctions.items() if j.get('name')}
     fills, labels = [], []
     for region in regions:
-        pts = [tuple(pos[name_to_id[n]]) for n in region['junctions']
-               if n in name_to_id and name_to_id[n] in pos]
-        hull = convex_hull(pts)
-        if len(hull) < 3:
-            continue
-        blob_pts, (cx, cy) = inflate_blob_points(hull, REGION_BLOB_PAD)
-        path = smooth_closed_path([(X(x), Y(y)) for x, y in blob_pts])
-        fills.append(f'<path d="{path}" fill="{REGION_BLOB_FILL}" stroke="none"/>')
-        lx, ly = X(cx), Y(cy)
+        if region.get('ordered'):
+            corners = []
+            for _o, kind, v in region['corners']:
+                if kind == 'P':
+                    city_like, anchor = v
+                    q = (anchored_point(anchor, polylines or {}) if anchor else None) or city_like
+                    corners.append((X(q[0]), Y(q[1])))
+                elif v in name_to_id and name_to_id[v] in pos:
+                    corners.append((X(pos[name_to_id[v]][0]), Y(pos[name_to_id[v]][1])))
+                else:
+                    print(f"natural region {region['name']}: junction {v!r} not on the map", file=sys.stderr)
+            if len(corners) < 3:
+                continue
+            if region['kind'] == 'water':
+                # a lake: the sea's colour, its shore the coast's blue
+                path = rounded_polygon_path(corners, 0.12 * CANVAS_SCALE)
+                fills.append(f'<path d="{path}" fill="{SEA_COLOUR}" stroke="{COAST_SEA_COLOUR}" stroke-width="1.6" '
+                             f'stroke-linejoin="round"/>')
+                lx, ly = polygon_centroid(corners)
+                labels.append(
+                    f'<text x="{lx:.1f}" y="{ly + REGION_LABEL_FONT * 0.35:.1f}" text-anchor="middle" '
+                    f'font-size="{REGION_LABEL_FONT * 0.8:.1f}" font-style="italic" letter-spacing="1.5" '
+                    f'fill="{SEA_LABEL_COLOUR}">{html_lib.escape(region["name"])}</text>')
+                continue
+            path = rounded_polygon_path(corners, 0.15 * CANVAS_SCALE)
+            fills.append(f'<path d="{path}" fill="{REGION_BLOB_FILL}" stroke="{NATURE_EDGE}" stroke-width="1" '
+                         f'stroke-linejoin="round"/>')
+            lx, ly = polygon_centroid(corners)
+        else:
+            pts = [tuple(pos[name_to_id[n]]) for n in region['junctions']
+                   if n in name_to_id and name_to_id[n] in pos]
+            hull = convex_hull(pts)
+            if len(hull) < 3:
+                continue
+            blob_pts, (cx, cy) = inflate_blob_points(hull, REGION_BLOB_PAD)
+            path = smooth_closed_path([(X(x), Y(y)) for x, y in blob_pts])
+            fills.append(f'<path d="{path}" fill="{REGION_BLOB_FILL}" stroke="none"/>')
+            lx, ly = X(cx), Y(cy)
         labels.append(map_icons.mountain_icon_svg(lx, ly - 14, colour=REGION_LABEL_COLOUR))
         labels.append(
             f'<text x="{lx:.1f}" y="{ly + 10:.1f}" text-anchor="middle" font-size="{REGION_LABEL_FONT}" '
@@ -3306,6 +3643,11 @@ def terrain_svg(terrain, junctions, pos, polylines, X, Y, width, height):
 
 
 LEGEND_ROW_H = 26
+# print: the legend this share of the drawing's width (it grows and shrinks
+# with the paper, so it reads at the same distance as the map), at most
+# LEGEND_MAX_HEIGHT of its height
+LEGEND_CANVAS_WIDTH = 0.085
+LEGEND_MAX_HEIGHT = 0.24
 LEGEND_ICON_CX = 15
 
 
@@ -3328,7 +3670,9 @@ def build_legend_html():
     zoom and always just as legible). Deliberately doesn't list individual
     road colours/numbers (there are dozens) - 'Weg' is one generic sample
     instead, explaining the line itself, not a colour key."""
+    LEGEND_ROAD_SAMPLE = road_palette()[0]     # a colour a road really has
     items = [
+        (destination_symbol_svg(0, 0, 'Medium'), 'Bestemming'),
         (junction_circle_svg(0, 0, 'Junction', 'Large'), 'Grote aansluiting'),
         (junction_circle_svg(0, 0, 'Junction', 'Small'), 'Kleine aansluiting'),
         (fuel_marker_svg(0, 0, 90, 2, MARKER_COLOUR['tankstation'], length=7, base=7), 'Tankstation'),
@@ -3342,23 +3686,36 @@ def build_legend_html():
         (f'<path d="M -10 2 L 10 2" stroke="{RIDGE_COLOUR}" stroke-width="1.8"/>'
          f'<path d="M -6.6 2 L -5 -1.2 L -3.4 2 M 0.4 2 L 2 -1.2 L 3.6 2" stroke="{RIDGE_COLOUR}" '
          f'stroke-width="1.1" fill="none"/>', 'Bergkam (alleen over pas of tunnel)'),
-        (f'<path d="M -9 6 Q 0 -6 9 6" stroke="#7FB8E0" stroke-width="3" fill="none" stroke-linecap="round"/>', 'Rivier'),
+        (f'<path d="M -9 6 Q 0 -6 9 6" stroke="{RIVER_COLOUR}" stroke-width="3" fill="none" stroke-linecap="round"/>', 'Rivier'),
+        (f'<line x1="-11" y1="0" x2="11" y2="0" stroke="{BORDER_BAND}" stroke-width="{BORDER_BAND_WIDTH}" opacity="0.9"/>'
+         f'<line x1="-11" y1="0" x2="11" y2="0" stroke="{BORDER_COLOUR}" stroke-width="{BORDER_LINE_WIDTH}" '
+         f'stroke-dasharray="{BORDER_DASH}"/>', 'Landsgrens (met de landnamen)'),
         (junction_circle_svg(0, 0, 'BorderCrossing', 'Medium', ('#999999', '#CCCCCC')), 'Grensovergang'),
-        (f'<line x1="-9" y1="0" x2="9" y2="0" stroke="{PALETTE[4]}" stroke-width="4" stroke-linecap="round"/>',
+        (junction_circle_svg(0, 0, 'BorderCrossing', 'Medium', (RIVER_BORDER_LIGHT, RIVER_BORDER_DARK)),
+         'Grens over een rivier'),
+        (f'<rect x="-11" y="-7" width="11" height="14" fill="{LAND_TINTS[0]}" stroke="#C9CFC2" stroke-width="0.6"/>'
+         f'<rect x="0" y="-7" width="11" height="14" fill="{LAND_TINTS[1]}" stroke="#C9CFC2" stroke-width="0.6"/>',
+         'Land (buurlanden elk een eigen tint)'),
+        (f'<rect x="-11" y="-7" width="22" height="14" fill="{SEA_COLOUR}"/>'
+         f'<path d="M -11 -2 L 11 -2" stroke="{COAST_LAND_COLOUR}" stroke-width="2"/>'
+         f'<path d="M -11 1 L 11 1" stroke="{COAST_SEA_COLOUR}" stroke-width="2"/>', 'Zee en kust'),
+        (f'<line x1="-9" y1="0" x2="9" y2="0" stroke="{LEGEND_ROAD_SAMPLE}" stroke-width="4" stroke-linecap="round"/>',
          'Weg (kleur per wegnummer)'),
         (f'<line x1="-11" y1="0" x2="11" y2="0" stroke="{CORRIDOR_GLOW_COLOUR}" stroke-width="12" opacity="0.45" '
-         f'stroke-linecap="round"/><line x1="-9" y1="0" x2="9" y2="0" stroke="{PALETTE[4]}" stroke-width="3" '
+         f'stroke-linecap="round"/><line x1="-9" y1="0" x2="9" y2="0" stroke="{LEGEND_ROAD_SAMPLE}" stroke-width="3" '
          f'stroke-linecap="round"/>', 'Route naar een aangezette bestemming'),
-        (legend_tag_svg('45', '#185FA5', PALETTE[4]), 'Afstand knooppunt–knooppunt (km)'),
+        (legend_tag_svg('45', '#185FA5', LEGEND_ROAD_SAMPLE), 'Afstand knooppunt–knooppunt (km)'),
         (legend_tag_svg('12', '#B5442E', '#B5442E'), 'Afstand tussen tankstations (km)'),
         (f'<rect x="-9" y="-6" width="18" height="13" rx="6" fill="{REGION_BLOB_FILL}"/>'
          + map_icons.mountain_icon_svg(0, -1, size=5, colour=REGION_LABEL_COLOUR), 'Natuurgebied'),
     ]
     h = LEGEND_ROW_H * len(items) + 16
+    # as wide as its longest line needs (estimate_text_width errs on the wide side)
+    w = math.ceil(32 + max(estimate_text_width(label, 12) for _i, label in items) + 14)
     rows = "".join(legend_row_svg(8 + i * LEGEND_ROW_H, icon, label) for i, (icon, label) in enumerate(items))
     return f'''<div id="legendPanel">
-  <svg width="210" height="{h}" viewBox="0 0 210 {h}" xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">
-    <rect x="0.5" y="0.5" width="209" height="{h-1}" rx="6" fill="#FFFFFF" fill-opacity="0.92" stroke="#B5B5AE"/>
+  <svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">
+    <rect x="0.5" y="0.5" width="{w-1}" height="{h-1}" rx="6" fill="#FFFFFF" fill-opacity="0.92" stroke="#B5B5AE"/>
     {rows}
   </svg>
 </div>'''
@@ -3374,6 +3731,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     tripoints, labels."""
     map_icons.reset_icon_registry()  # this svg gets its own self-contained <defs>
     ambiguous_crossings = ambiguous_crossings or []
+    # a junction a border crossing (Border Nodes, type Crossing) is linked
+    # to is drawn as one - the split circle - whatever its own type says
+    crossing_jids = {ni['junction'] for ni in (border_data or {}).get('info', {}).values()
+                     if ni.get('type') == 'Crossing' and ni.get('junction')}
+    junctions = {jid: (dict(j, jtype='BorderCrossing') if jid in crossing_jids and j['jtype'] != 'BorderCrossing' else j)
+                 for jid, j in junctions.items()}
     xs = [p[0] for p in pos.values()] + [p[0] for p in border_node_pos.values() if p]
     ys = [p[1] for p in pos.values()] + [p[1] for p in border_node_pos.values() if p]
     margin = 2.5
@@ -3386,7 +3749,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     width = (maxx-minx) * CANVAS_SCALE
     height = (maxy-miny) * CANVAS_SCALE
 
-    road_colours = assign_road_colours(segments, PALETTE, pos=pos, X=X, Y=Y)
+    road_colours = assign_road_colours(segments, road_palette(), pos=pos, X=X, Y=Y)
     shape_options = {}
     polylines = build_road_polylines(junctions, segments, pos, roads,
                                      tube_style_hierarchies=tube_style_hierarchies, angles_deg=tube_angles,
@@ -3511,8 +3874,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         focus = (f' data-focus="{max(0, fx0 - mx):.0f} {max(0, fy0 - my):.0f} '
                  f'{min(width, fx1 + mx):.0f} {min(height, fy1 + my):.0f}"')
     parts = [f'<svg width="{width:.0f}" height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}"{focus} '
-             f'xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">',
-             f'<rect x="0" y="0" width="{width:.0f}" height="{height:.0f}" fill="#FAFAF7"/>']
+             f'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" font-family="Arial, sans-serif">',
+             f'<rect x="0" y="0" width="{width:.0f}" height="{height:.0f}" fill="{LAND_TINTS[0]}"/>']
+    # the land (a tint per country) and the sea: filled in once the borders
+    # and the coast are routed, drawn here, under everything else
+    land_slot = len(parts)
+    parts.append('')
     # decorative terrain (forest, mountains, towns) on parchment: the very
     # bottom layer, under everything; its own toggle, always on in print
     if terrain:
@@ -3521,7 +3888,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # region blobs (Ardennes & Eifel, Sauerland, ...): fill goes in now, at
     # the very bottom, under borders/rivers/roads; the icon+name label is
     # added later, over the roads, so it stays legible
-    region_blob_fill_svg, region_blob_label_svg = region_blobs_svg(regions or [], junctions, pos, X, Y)
+    region_blob_fill_svg, region_blob_label_svg = region_blobs_svg(regions or [], junctions, pos, X, Y, polylines)
     parts.append(region_blob_fill_svg)
 
     # Compute river paths first (avoiding roads, which are already final),
@@ -3880,7 +4247,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 river_named_polys.append((seg['name'], sampled, vis))
             d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in sampled)
             river_svg_paths.append(vis_wrap(
-                f'<path d="{d}" stroke="#7FB8E0" stroke-width="3.5" '
+                f'<path d="{d}" stroke="{RIVER_COLOUR}" stroke-width="3.5" '
                 f'fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>', vis))
 
     progress('bergkammen')
@@ -3997,12 +4364,45 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # and end up crossing the river, putting it in the wrong country
     node_river = {bnid: info.get('river') for bnid, info in border_data.get('info', {}).items()}
     river_borders = {}        # id(seg) -> the river line, from its From node
+    river_adj = defaultdict(list)
+    for (ra_, rb_), poly in river_poly_by_ends.items():
+        if len(poly) >= 2:
+            river_adj[ra_].append((rb_, poly))
+            river_adj[rb_].append((ra_, list(reversed(poly))))
+
+    def river_line(ra, rb, max_hops=120):
+        """the drawn river from node ra to node rb, over as many stretches
+        as lie between them (the Rhine from Lauterbourg to Basel passes
+        every bridge on the way)"""
+        prev = {ra: None}
+        queue = deque([ra])
+        while queue:
+            n = queue.popleft()
+            if n == rb:
+                break
+            for m, poly in river_adj.get(n, ()):
+                if m not in prev:
+                    prev[m] = (n, poly)
+                    queue.append(m)
+        if rb not in prev:
+            return None
+        pieces, n = [], rb
+        while prev[n] is not None:
+            n0, poly = prev[n]
+            pieces.append(poly)
+            n = n0
+            if len(pieces) > max_hops:
+                return None
+        line = []
+        for poly in reversed(pieces):
+            line.extend(poly if not line else poly[1:])
+        return line
     for seg in border_data.get('segments', []):
         ra, rb = node_river.get(seg['from']), node_river.get(seg['to'])
-        if ra and rb and (ra, rb) in river_poly_by_ends:
-            river_borders[id(seg)] = river_poly_by_ends[(ra, rb)]
-        elif ra and rb and (rb, ra) in river_poly_by_ends:
-            river_borders[id(seg)] = list(reversed(river_poly_by_ends[(rb, ra)]))
+        if ra and rb and not is_coast(seg):       # a coast between two river mouths is no river
+            line = river_line(ra, rb)
+            if line:
+                river_borders[id(seg)] = line
     for seg in border_data.get('segments', []):
         a, b = border_node_pos.get(seg['from']), border_node_pos.get(seg['to'])
         if not a or not b or id(seg) in river_borders:
@@ -4055,6 +4455,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             border_drawn_polys.append(candidate)
             border_grid.add(candidate, margin=BORDER_CLEARANCE, hard=True)
 
+    border_routes = []         # (segment, route) - for the land colours and the country names
     for seg in border_data.get('segments', []):
         a, b = border_node_pos.get(seg['from']), border_node_pos.get(seg['to'])
         if not a or not b:
@@ -4072,9 +4473,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 progress(f"grens {seg['from']} -> {seg['to']} kostte {time.perf_counter() - t_b:.0f} s")
             border_drawn_polys.append(route)
             border_grid.add(route, margin=BORDER_CLEARANCE, hard=True)
+        border_routes.append((seg, route))
         d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in route)
-        path = (f'<path d="{d}" stroke="#3A3A38" stroke-width="2" fill="none" '
-                f'stroke-dasharray="6,4" stroke-linecap="round" opacity="0.7"/>')
+        # a country border: a violet dash-dot line on a pale violet band
+        path = (f'<g class="border"><path d="{d}" stroke="{BORDER_BAND}" stroke-width="{BORDER_BAND_WIDTH}" fill="none" '
+                f'stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>'
+                f'<path d="{d}" stroke="{BORDER_COLOUR}" stroke-width="{BORDER_LINE_WIDTH}" fill="none" '
+                f'stroke-dasharray="{BORDER_DASH}" stroke-linecap="butt" stroke-linejoin="round"/></g>')
         if is_coast(seg):
             # the coast: a double line, sand on the land side (left of the
             # segment's direction) and blue on the water side
@@ -4093,6 +4498,50 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             path = zoom_wrap(path, 1, ov_cls(dest))
         # a border along a river is drawn over it, or the river hides it
         (river_border_svg_paths if id(seg) in river_borders else border_svg_paths).append(path)
+
+    # every place a road crosses a land border must be a border crossing
+    node_pts = [p for p in border_node_pos.values() if p]
+    for seg_b, route in border_routes:
+        if is_coast(seg_b):
+            continue
+        for eid, poly in polylines.items():
+            for q1, q2 in zip(poly, poly[1:]):
+                for r1, r2 in zip(route, route[1:]):
+                    x = _seg_intersection(q1, q2, r1, r2)
+                    if x and min(math.hypot(x[0] - n[0], x[1] - n[1]) for n in node_pts) > 0.3:
+                        print(f"border {seg_b['from']} -> {seg_b['to']} ({seg_b.get('pair')}): crossed by road "
+                              f"{eid} without a border crossing", file=sys.stderr)
+
+    # the land and sea colours, now that every border and coast line is known
+    barriers, sea_seeds, adjacent = [], [], defaultdict(set)
+    land_cell = max(width, height) / LAND_RASTER_MAX     # one pixel of the land image, in SVG units
+    info = border_data.get('info', {})
+    for seg, route in border_routes:
+        screen = [(X(x), Y(y)) for x, y in route]
+        barriers.append(screen)
+        pair = [c.strip().upper() for c in str(seg.get('pair') or '').split('/')]
+        if is_coast(seg):
+            # the water lies right of the coast's direction (see the double line)
+            for (x1, y1), (x2, y2) in zip(screen, screen[1:]):
+                L = math.hypot(x2 - x1, y2 - y1)
+                if L > 8 * land_cell:
+                    nx_, ny_ = -(y2 - y1) / L, (x2 - x1) / L
+                    off = 4 * land_cell       # just off the coast: a narrow sea never reaches the far shore
+                    sea_seeds.append(((x1 + x2) / 2 + nx_ * off, (y1 + y2) / 2 + ny_ * off))
+        elif len(pair) == 2:
+            adjacent[pair[0]].add(pair[1])
+            adjacent[pair[1]].add(pair[0])
+    for bnid, ni in info.items():
+        if ni.get('to_edge') and border_node_pos.get(bnid):
+            p0 = (X(border_node_pos[bnid][0]), Y(border_node_pos[bnid][1]))
+            barriers.append([p0, ray_to_edge(p0, ni['to_edge'], width, height)])
+    country_seeds = [(X(pos[jid][0]), Y(pos[jid][1]), str(j.get('country') or '').strip().upper())
+                     for jid, j in junctions.items()
+                     if jid in pos and j['jtype'] not in ('BorderCrossing', 'Tripoint')
+                     and str(j.get('country') or '').strip().upper() in COUNTRY_NAMES]
+    land_uri, land_at, land_tints = land_raster(width, height, barriers, country_seeds, sea_seeds, adjacent)
+    parts[land_slot] = (f'<image class="land" x="0" y="0" width="{width:.0f}" height="{height:.0f}" '
+                        f'preserveAspectRatio="none" href="{land_uri}" xlink:href="{land_uri}"/>')
 
     # 2. country borders (background, computed last, drawn first)
     parts.extend(border_svg_paths)
@@ -4129,7 +4578,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         # "B179" would otherwise claim a whole block beside a junction
         occupied_label_boxes.extend(rot_boxes)
         colour = road_colours.get(canon, '#888')
-        text_colour = complementary_colour(colour)
+        text_colour = shield_text_colour(colour)
         road_label_svg.append(
             f'<g class="road-num{" zl2" if seg_zoom.get(eid) == 2 else ""}" '
             f'transform="translate({sx:.1f} {sy:.1f}) rotate({angle:.1f})">'
@@ -4283,6 +4732,63 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             f'<text x="{box[0]:.1f}" y="{box[1] + f * BASELINE:.1f}"{tf} font-size="{f}" font-weight="700" '
             f'fill="#1A1A1A" stroke="#FAFAF7" stroke-width="{f * 0.28:.2f}" stroke-linejoin="round" '
             f'paint-order="stroke">{html_lib.escape(c["name"], quote=False)}</text></g>'))
+
+    # the two countries' names along the borders: per border stretch between
+    # two crossings that is long enough, one name on either side of it, on
+    # its longest straight piece where they fit - each side's country read
+    # from the land colours, so it is always the right way round
+    border_name_svg = []
+    fb = BORDER_LABEL_FONT
+    for seg_b, route in border_routes:
+        if is_coast(seg_b) or len(route) < 2:
+            continue
+        screen = [(X(x), Y(y)) for x, y in route]
+        legs = [(math.hypot(q[0] - p_[0], q[1] - p_[1]), p_, q) for p_, q in zip(screen, screen[1:])]
+        total = sum(L for L, _a, _b in legs)
+        if total < BORDER_LABEL_MIN * CANVAS_SCALE:
+            continue
+        pair = {c.strip().upper() for c in str(seg_b.get('pair') or '').split('/')}
+        wanted = max(1, int(total / (BORDER_LABEL_EVERY * CANVAS_SCALE)))
+        placed = 0
+        for L, (x1, y1), (x2, y2) in sorted(legs, key=lambda t: -t[0]):
+            if placed >= wanted or L < 1e-6:
+                break
+            ux, uy = (x2 - x1) / L, (y2 - y1) / L
+            if ux < -1e-6 or (abs(ux) <= 1e-6 and uy > 0):      # read left to right, or upwards
+                (x1, y1), (x2, y2), ux, uy = (x2, y2), (x1, y1), -ux, -uy
+            angle = math.degrees(math.atan2(uy, ux))
+            up, down = (uy, -ux), (-uy, ux)
+            off = BORDER_BAND_WIDTH / 2 + fb * 0.85
+            for t in (0.5, 0.35, 0.65, 0.2, 0.8):
+                mx, my = x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
+                probe = max(off * 1.4, 7 * land_cell)
+                sides = [land_at(mx + n[0] * probe, my + n[1] * probe) for n in (up, down)]
+                if (not all(c in COUNTRY_NAMES for c in sides) or sides[0] == sides[1]
+                        or (len(pair) == 2 and set(sides) != pair)):
+                    continue
+                labels = []
+                for n, c in zip((up, down), sides):
+                    name = COUNTRY_NAMES[c].upper()
+                    w, h = text_width(name, fb) + len(name) * fb * 0.18, fb * 1.1
+                    cx, cy = mx + n[0] * off, my + n[1] * off
+                    labels.append((name, cx, cy, w, h, LabelPlacer.rotated_boxes(cx, cy, angle, -w / 2, -h / 2, w, h)))
+                if any(w + 2 * fb > L for _n, _x, _y, w, _h, _b in labels):
+                    break
+                if not all(placer.boxes_free(boxes, avoid_lines=True) for *_r, boxes in labels):
+                    continue
+                svg = ''
+                for name, cx, cy, w, h, boxes in labels:
+                    for b in boxes:
+                        placer.add_box(b, text=True)
+                    svg += (f'<text class="border-name" transform="translate({cx:.1f} {cy:.1f}) rotate({angle:.1f})" '
+                            f'x="0" y="{fb * 0.36:.1f}" text-anchor="middle" font-size="{fb:g}" font-weight="700" '
+                            f'letter-spacing="{fb * 0.18:.2f}" fill="{BORDER_COLOUR}" opacity="0.85">'
+                            f'{html_lib.escape(name, quote=False)}</text>')
+                binfo = border_data.get('info', {})
+                dest = binfo.get(seg_b['from'], {}).get('dest', set()) | binfo.get(seg_b['to'], {}).get('dest', set())
+                border_name_svg.append(zoom_wrap(svg, 1, ov_cls(dest)) if dest else svg)
+                placed += 1
+                break
 
     via_by_edge = defaultdict(list)
     for p in points:
@@ -4659,11 +5165,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # labels placed in tier order (Large first) so the most important names
     # get first pick of a clear spot; a leader line is drawn whenever a
     # label had to move further than a "close" distance to avoid a collision
+    dest_targets = {dst.get('target') for dst in destinations or []}
     for jid, j in normal_junctions:
         x, y = pos[jid]
         sx, sy = X(x), Y(y)
         n_parts = len(parts)
-        parts.append(junction_circle_svg(sx, sy, j['jtype'], j['tier']))
+        parts.append(destination_symbol_svg(sx, sy) if jid in dest_targets
+                     else junction_circle_svg(sx, sy, j['jtype'], j['tier']))
         lx, ly, needs_leader, rot = junction_labels[jid]
         if needs_leader:
             ex, ey = nearest_on_box(sx, sy, (lx, ly - JUNCTION_LABEL_FONT * 0.95,
@@ -4699,6 +5207,29 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # and dark blue for the water on either side
     for bnid, info in border_data.get('info', {}).items():
         a = border_node_pos.get(bnid)
+        if a and info['type'] == 'Crossing' and not info.get('river') and not info.get('junction'):
+            # a crossing that is no junction of its own: the split circle in
+            # the colours of the road(s) passing it
+            near = sorted((min(_point_seg_dist(a, q1, q2) for q1, q2 in zip(poly, poly[1:])), eid)
+                          for eid, poly in polylines.items() if len(poly) >= 2)
+            seg_of = {sg['edge_id']: sg for sg in segments}
+            on = [eid for d, eid in near if d < 0.2]
+            if not on:
+                print(f"border crossing {bnid} {info['name']}: no road passes it", file=sys.stderr)
+                continue
+            cols = []
+            for eid in on:
+                c = road_colours.get(road_key(seg_of[eid]['road']), '#999999')
+                if c not in cols:
+                    cols.append(c)
+            if len(cols) == 1:
+                c0 = cols[0]
+                cols.append('#' + ''.join(f'{min(255, int(c0[i:i+2], 16) + (255 - int(c0[i:i+2], 16)) // 2):02X}'
+                                          for i in (1, 3, 5)))
+            svg_c = junction_circle_svg(X(a[0]), Y(a[1]), 'BorderCrossing', 'Medium', tuple(cols[:2]))
+            zl = min(seg_zoom.get(eid, 2) for eid in on)
+            parts.append(zoom_wrap(svg_c, zl, ov_cls(set().union(*(seg_ov[eid] for eid in on)))))
+            continue
         if (not a or not info.get('river') or info.get('junction')
                 or info['type'] not in ('Crossing', 'RiverIntersection')):
             continue
@@ -4714,6 +5245,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
 
     # region blob labels: over the roads/junctions, under the point labels
     parts.append(region_blob_label_svg)
+    parts.extend(border_name_svg)
     parts.extend(ref_city_svg)
 
     # point labels on top of everything else (their halo keeps them
@@ -4736,7 +5268,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             f'<rect x="{-rw/2:.1f}" y="{-rh/2:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="{rh/2:.1f}" '
             f'fill="{colour}" fill-opacity="0.22" stroke="{colour}" stroke-width="{f * 0.12:.2f}"/>'
             f'<text x="0" y="{f * 0.36:.1f}" text-anchor="middle" font-size="{f}" font-weight="700" '
-            f'fill="{complementary_colour(colour)}">{html_lib.escape(canon)}</text></g></g>')
+            f'fill="{shield_text_colour(colour)}">{html_lib.escape(canon)}</text></g></g>')
 
     # export every segment's real endpoints + final schematic screen
     # polyline, so client-side JS can match a live GPS fix to the nearest
@@ -4781,10 +5313,13 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
         connected_pairs.add((seg['from'], seg['to']))
         connected_pairs.add((seg['to'], seg['from']))
     pos = light_relaxation_pass(pos, junctions, connected_pairs)
+    for jid, j in junctions.items():
+        if j.get('nudge') and jid in pos:
+            pos[jid] = [pos[jid][0] + j['nudge'][0], pos[jid][1] + j['nudge'][1]]
 
     points = load_points_v2(wb, junctions)
     pois = load_pois(wb, junctions, {s['edge_id']: (s['from'], s['to']) for s in segments})
-    regions = load_natural_regions(wb)
+    regions = load_natural_regions(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat, segments, points)
     cities = load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat)
     # the decorative landscape layer (terrain); the print version leaves it
     # out (landscape=False)
@@ -5061,7 +5596,8 @@ PRINT_FORCE_VISIBLE_CSS = (
 
 
 _PRINT_SCALED = ('POINT_FONT', 'POINT_SUB_FONT', 'MAP_POI_FONT', 'MAP_ROAD_FONT', 'JUNCTION_LABEL_FONT',
-                 'MAP_DIST_POINT_FONT', 'MAP_DIST_SEGMENT_FONT', 'MAP_RIVER_FONT', 'REF_CITY_FONT', 'REF_CITY_DOT_R')
+                 'MAP_DIST_POINT_FONT', 'MAP_DIST_SEGMENT_FONT', 'MAP_RIVER_FONT', 'REF_CITY_FONT', 'REF_CITY_DOT_R',
+                 'BORDER_LABEL_FONT')
 
 
 @contextlib.contextmanager
@@ -5129,12 +5665,14 @@ def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
     # ~210-unit width it's drawn at for on-screen display at 1:1 zoom, so it
     # keeps the same proportions relative to the map as the interactive page)
     legend_svg_match = re.search(r'(<svg\b[^>]*>)(.*)(</svg>)', core['legend_html'], re.S)
-    legend_h_match = re.search(r'viewBox="0 0 210 ([\d.]+)"', core['legend_html'])
-    legend_h = float(legend_h_match.group(1)) if legend_h_match else 0
-    # the legend at PRINT_LEGEND_SCALE (its text then about as large as the
-    # junction names), in whichever corner - bottom-left or top-right - has
-    # the least of the map's roads under it
-    lw, lh = 210 * PRINT_LEGEND_SCALE, legend_h * PRINT_LEGEND_SCALE
+    legend_vb = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', core['legend_html'])
+    legend_w, legend_h = (float(legend_vb.group(1)), float(legend_vb.group(2))) if legend_vb else (210.0, 0.0)
+    # the legend scaled with the drawing (LEGEND_CANVAS_WIDTH of its width,
+    # never smaller than PRINT_LEGEND_SCALE), in whichever corner has the
+    # least of the map's roads under it
+    k_leg = max(PRINT_LEGEND_SCALE, min(LEGEND_CANVAS_WIDTH * width / legend_w,
+                                        LEGEND_MAX_HEIGHT * height / max(legend_h, 1.0)))
+    lw, lh = legend_w * k_leg, legend_h * k_leg
     pad = 30
     geo = json.loads(core['segments_geo_json'])
     pts = [pt for seg in geo for pt in seg['poly']]
@@ -5143,9 +5681,10 @@ def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
     def crowd(x0, y0):
         return sum(1 for x, y in pts if x0 - margin <= x <= x0 + lw + margin and y0 - margin <= y <= y0 + lh + margin)
 
-    corners = [(pad, height - lh - pad), (width - lw - pad, pad)]       # bottom-left, top-right
+    corners = [(pad, height - lh - pad), (width - lw - pad, pad),       # bottom-left, top-right,
+               (pad, pad), (width - lw - pad, height - lh - pad)]       # top-left, bottom-right
     lx, ly = min(corners, key=lambda c: crowd(*c))
-    legend_svg = (f'<svg x="{lx:.1f}" y="{ly:.1f}" width="{lw:.1f}" height="{lh:.1f}" viewBox="0 0 210 {legend_h:g}" '
+    legend_svg = (f'<svg x="{lx:.1f}" y="{ly:.1f}" width="{lw:.1f}" height="{lh:.1f}" viewBox="0 0 {legend_w:g} {legend_h:g}" '
                   f'xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">'
                   + legend_svg_match.group(2) + '</svg>') if legend_svg_match else ''
 
@@ -5160,7 +5699,7 @@ def build_print_svg(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
         rest = rest.replace(f'fill="{screen}"', f'fill="{paper}"')
     print_svg = (
         f'<svg width="{pw_mm}mm" height="{ph_mm}mm" viewBox="0 0 {width:.0f} {height:.0f}" '
-        f'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">\n'
+        f'preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" font-family="Arial, sans-serif">\n'
         f'<style>{PRINT_FORCE_VISIBLE_CSS}</style>\n'
         # the legend over the map, in its emptiest corner: just before the
         # drawing's own closing tag
@@ -5724,7 +6263,7 @@ def destination_routes(xlsx_path=None):
                     run_km += G[path[i]][path[i + 1]]['distance']
             if path is not main:
                 alt_pairs |= set(pairs) - main_pairs
-        out.append(dict(key=d['key'], label=d['label'], sym=d['sym'], default=d['default'],
+        out.append(dict(key=d['key'], label=d['label'], sym=d['sym'], default=d['default'], target=main[-1],
                         title=f"Route: {d['start']} → {d['label']}",
                         main=main_pairs, alt=alt_pairs, overview=overview))
     return out
@@ -6660,7 +7199,7 @@ def render_graph(junctions, seg_by_pair, points_by_edge, node_x, node_lane, edge
                      'dist_km': seg_by_pair[key]["distance_km"] if seg_by_pair.get(key) else 0}
                    for key, (u, v) in edges_drawn.items()]
     colour_pos = {n: (px(n), py(n)) for n in node_x}
-    colours = assign_road_colours(colour_segs, PALETTE, pos=colour_pos, X=lambda v: v, Y=lambda v: v)
+    colours = assign_road_colours(colour_segs, road_palette(), pos=colour_pos, X=lambda v: v, Y=lambda v: v)
 
     # which canonical road "arrives" at each node, to detect where a road-number label is needed
     incoming_canonical = {}

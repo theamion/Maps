@@ -511,6 +511,31 @@ them. Other coast nodes are placed like cities among the roads around them.
 Biskaje, Middellandse Zee, ...) on a free spot near their position. A sea that
 only matters for some destinations shows only when one of them is switched on.
 
+#### Land and sea colours
+
+Under everything lies one small image (`land_raster`, at most
+`LAND_RASTER_MAX` pixels along its long side) with the sea in light blue
+(`SEA_COLOUR`) and every country in a very light green tint (`LAND_TINTS`).
+Two countries that share a border never get the same tint (`colour_countries`,
+from the Border Segments' `CountryPair`s); countries without a shared border
+may. The image is made from the routed borders and coast: they are drawn as
+walls, and every enclosed area is filled from the junctions in it (their
+`Country` decides whose area it is) or from just off the coast's water side
+(the sea). Where a border or a coast stops inside the map, the Border Nodes
+column `Naar kaartrand` (`N`/`E`/`S`/`W`) continues it straight to the map's
+edge for the colours, so the area closes (Walserberg and Sillian, the ends of
+the five coasts). A country that has no border with its neighbour on the map
+(Spain beyond Hendaye) takes the colour of the country it touches.
+
+#### Country names along the borders
+
+Each border stretch between two crossings longer than `BORDER_LABEL_MIN`
+gets the two countries' names, each in the country's own language
+(`COUNTRY_NAMES`: Nederland, België · Belgique, Deutschland, France, ...), one
+on either side, along its longest straight piece where they fit; a long
+stretch gets a pair every `BORDER_LABEL_EVERY`. Which country lies on which
+side is read from the land colours, so the names are never the wrong way round.
+
 #### Labels without road or exit numbers
 
 Junction, bridge and tunnel labels on the map carry no road or exit numbers: a
@@ -526,8 +551,14 @@ keeps the full names; `find_junction_by_name` (start, via, alternatives in
 
 #### Border crossings
 
-A border crossing is a circle split in two: one half has the colour of the road
-on one side, the other half the colour of the road on the other side. Where
+A border is a violet dash-dot line (`BORDER_COLOUR`) on a pale violet band
+(`BORDER_BAND`). A border crossing is a circle split in two: one half has the colour of the road
+on one side, the other half the colour of the road on the other side. Every
+junction a Border Node of type `Crossing` is linked to is drawn as one, whatever
+its own `Junction type`; a `Crossing` without a junction or river gets the
+circle in the colours of the road passing it (or a warning if none does). The
+build also warns for every place a road crosses a land border away from any
+border node (`border X -> Y: crossed by road E... without a border crossing`). Where
 the workbook has the same road on both sides (a local road, or the far side is
 not on the map, such as Walserberg), the second half is a lighter tint of the
 same colour. A border crossing on a river that is not a road bridge or tunnel
@@ -727,17 +758,21 @@ cached (`serways_cache.json`) so an interrupted run can just be resumed, and
 it never touches `Fuel brand` or `Facilities` - only `Food brand(s)`, and
 only for a row it could match.
 
-### Region blobs (Kaart only)
+### Natural regions and lakes (Kaart only)
 
-The workbook's **NaturalRegions** tab (`Region name`, `Junction name` - one
-row per member junction) draws a soft green background shape behind a leisure
-area - currently Ardennen & Eifel and Sauerland - with a mountain icon and
-name, like the green "highlight" areas on a hand-drawn touring map. The blob
-is that region's junctions' convex hull, padded outward and rounded into an
-organic shape (`inflate_blob_points`/`smooth_closed_path` in `mapmaking.py`).
-Add rows to NaturalRegions for another region - the junction names must exist
-in the Junctions tab, and more of them (especially ones that outline the
-area) give a better-fitting blob.
+The workbook's **NaturalRegions** tab draws the nature areas (Veluwe, Ardennen
+& Eifel, Sauerland, Hunsrück, Westerwald, Taunus, Spessart, Odenwald,
+Pfälzerwald, Vogezen, Elzas, Zwarte Woud, Schwäbische Alb, Jura, Morvan,
+Centraal Massief, Landes de Gascogne, Camargue, Dolomieten, Lüneburger Heide,
+South Downs) as green shapes with a mountain icon and their name, and lakes
+(`Soort` = `water`: the IJsselmeer) in the sea's colour. One row per corner of
+the outline, in order round the area (`Volgorde`): a corner is either a
+junction (`Junction name`), so the outline moves with the schematic map, or a
+hidden point between two junctions (`Latitude`/`Longitude`, no junction name),
+placed among the junctions around it the way a city is (`city_schematic_pos`).
+The outline is drawn with its corners slightly rounded (`rounded_polygon_path`).
+An area without `Volgorde` is drawn the old way, as a soft blob round its
+junctions (`inflate_blob_points`/`smooth_closed_path`).
 
 ### Road-number labels (Kaart only)
 
@@ -809,9 +844,22 @@ The "L" button toggles a fixed symbol legend in the bottom-left corner -
 built once in `build_legend_html()` from the exact same drawing functions
 the map itself uses (`junction_circle_svg`, `fuel_marker_svg`, `bar_svg`,
 `star_svg`, ...), so it can't drift out of sync with what's actually drawn.
-It explains symbol *shapes* (large/small junction, tankstation, brug, tunnel,
-point of interest, rivierbrug, rivier, grensovergang, a generic weg, a
-natuurgebied swatch) rather than the dozens of individual road colours. It's
+It explains symbol *shapes* (destination, large/small junction, tankstation, brug, tunnel,
+point of interest, rivierbrug, rivier, landsgrens, grensovergang, land, zee and
+kust, a generic weg, a natuurgebied swatch) rather than the dozens of
+individual road colours. It is as wide as its longest line. In the print
+version it grows with the drawing: `LEGEND_CANVAS_WIDTH` of its width (at most
+`LEGEND_MAX_HEIGHT` of its height), in the corner with the fewest roads.
+
+A destination (the end of every route in `MAP_DESTINATIONS`) is drawn as a
+circle inside a square (`destination_symbol_svg`).
+
+The colours of what is not a road - land, sea, rivers, borders, ridges, nature
+areas, the coast (`NON_ROAD_COLOURS`) - are never used for a road: `road_palette`
+drops every `PALETTE` colour within `ROAD_MIN_LAB_DISTANCE` (CIE ΔE) of one of
+them, and every colour with less than `ROAD_MIN_CONTRAST` against the land. The
+road number on a shield is the road's own colour, darkened until it reads
+(contrast 4.5, `shield_text_colour`). It's
 its own small fixed-position SVG, not part of the zoomable `#stage`, so it
 stays a constant, legible size and never blocks map panning/zooming
 (`pointer-events:none`) regardless of the map's own zoom level.
@@ -953,6 +1001,15 @@ A2 instead of reading as its own line. Setting `Exit direction (From)` = `E`
 on the Ekkersweijer->Paalgraven (A50) segment, and `W`/`N` on the two A2
 segments, makes the three roads fan out from Ekkersweijer the way they're
 meant to be read, independent of their raw geographic bearing.
+
+### Schematic nudge (Junctions sheet, optional)
+
+The Junctions column `Schematische verschuiving` moves a junction on the
+schematic map only, its real coordinates untouched: a compass direction and a
+distance in normalised units (a tenth of a degree is 1), e.g. `N 0.3`. For
+places that lie on one line in reality, where their roads would run over each
+other: La Bachellerie is moved up, so the A89 leaves it to the west and the
+D6089 goes down-left to Château de Rastignac (Exit directions `W` and `SW`).
 
 ### Route diagrams reuse the Kaart's colour solver
 
