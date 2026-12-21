@@ -45,7 +45,7 @@ le Couderc, L'Eglantière, Lac des Trois Vallées, Chaudeau, La Taillade, La Cha
 Domaine d'Enriou, Le Betulle,
 Brighton Sun Club, Southleigh Manor and Camping de Santenay) and the destinations Ho (Esbjerg),
 Rome, Grand Bois (from Borne) and Berlin:
-`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,santenay,ho,roma,grandboisborne,berlijn,berlijnborne,oldeouwer`); **`holidays-complete.svg`** is
+`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,santenay,ho,roma,grandboisborne,berlijn,berlijnborne,oldeouwer,altenau,cauberg,roche,gent`); **`holidays-complete.svg`** is
 the same print map with every destination (`--print-svg-complete`). The page
 itself (`holidays.html`) always has every destination. The page links to all three under
 **Weergave → Downloaden**, and they are published at
@@ -226,14 +226,46 @@ same name again only `RIVER_LABEL_REPEAT` further on.
 
 ### Destinations and route highlight (Kaart only)
 
-`MAP_DESTINATIONS` in `mapmaking.py` lists the destinations: Berwang and
-Serfaus (on when the page opens), and Val Gardena, Camping Ötztal (Längenfeld,
-up the B186 from Haiming-Ötztal; in the Alps, so also on the standard print
-map), Bad Bentheim, Soete Haert,
-Wirfttal, Coffee Ride, le Voconce, Alpe d'Huez, Grand Bois, La Petite Brenne,
-Rastignac, le Couderc, L'Eglantière, Lac des Trois Vallées, Chaudeau, La Taillade,
-La Chamarade, Domaine d'Enriou, Le Betulle, Brighton Sun Club, Southleigh Manor and Camping de Santenay (off). Each is a toggle in Weergave (and in the
-map's own button panel). A destination's routes are its main route (the
+`MAP_DESTINATIONS` in `mapmaking.py` lists the destinations, and
+`DESTINATION_GROUPS` puts each of them in exactly one group (checked when the
+module loads). Each group is one toggle in Weergave (and in the map's own
+button panel; its tooltip names the destinations), and switches all of its
+destinations at once:
+
+- **Gezinsvakantie** (`GV`, on when the page opens, so also the glow on
+  paper): Berwang, Serfaus, Stubai (Stubaier Gletscher, the Mutterbergalm past
+  Neustift), Soete Haert/Port Greve, Bad Bentheim, Wirfttal and Landal Cauberg
+  (Valkenburg: the A79 from Kruisdonk to exit Valkenburg).
+- **Gezinsvakantie vroeger** (`VR`): Camping Ötztal (Längenfeld, up the B186
+  from Haiming-Ötztal), Haldenmühle (Dietmannsried: the A7 to exit Bad
+  Grönenbach, which splits the A7 Memmingen - Füssen), Altenau (Harz: the A44
+  from Kreuz Dortmund/Unna, which splits the A1 Lichtendorf - Kamener Kreuz,
+  to Kassel, the A7 north to Seesen and the B243/B242 over
+  Clausthal-Zellerfeld; also from Borne, like Olde Ouwer: the A1, A30 and A2
+  to Kreuz Hannover-Ost and the A7 south past Hildesheim to Seesen), Le Betulle, everything in France except le Voconce
+  and Alpe d'Huez, Ho (Denmark), Brighton Sun Club and Southleigh Manor.
+- **Miscellaneous** (`MI`): Olde Ouwer, Roma, Berlijn (from Vught and from
+  Borne), Coffee Ride, La Roche-en-Ardenne, Gent (Korenmarkt: from Borne over
+  Antwerpen and the E17, and from Alpe d'Huez over Troyes, Reims and Lille, or
+  past Paris; Knooppunt Gent-Centrum splits the E17 before Zwijnaarde), le
+  Voconce, Val Gardena and Alpe d'Huez.
+
+Soete Haert/Port Greve has its main route over Hellegatsplein and the N59
+(Grevelingendam) and three alternatives through the Delta Works: the A15 to
+exit Brielle and the N57 over the Haringvlietdam and the Brouwersdam; the A58
+to Knooppunt De Poel (Goes) and the N256 over the Zandkreekdam and the
+Zeelandbrug to Zierikzee; the A58 to Middelburg-Oost and the N57 over the Veerse
+Gatdam and the Oosterscheldekering. The sea arms are waterways like the rivers,
+with the dams and bridges as their crossings: Volkerak (from the Hellegat
+through the Volkerakdam to the Philipsdam) and Oosterschelde (Zeelandbrug,
+Oosterscheldekering), Grevelingen (Grevelingendam, Brouwersdam) and Veerse
+Meer (Zandkreekdam, Veerse Gatdam); their mouths are coast nodes between the
+Haringvlietdam and Westkapelle. A dam that OpenStreetMap has as a road, not
+a bridge, sits in the middle of the dam on the real route. The Haringvliet
+runs through the Haringvlietdam, the Oude Maas through the Botlektunnel (A15)
+and the Schelde through the Kennedytunnel (E17) and under the B401 in Gent.
+
+A destination's routes are its main route (the
 shortest one from Vught, through `via` in order: Serfaus via Lindau) and one
 route per chain in `alternatives`: the shortest route from Vught through that
 chain to the destination. Berwang's alternatives are A6/A7 (Walldorf →
@@ -399,7 +431,8 @@ Rivers, River Junctions, Points of Interest, City Labels and Border Nodes:
 the French roads have `voconce`, `alpedhuez` or both, and so on for
 `grandbois`, `petitebrenne`, `rastignac`, `couderc`, `eglantiere`, `lectoure`,
 `chaudeau`, `taillade`, `chamarade`, `enriou`, `betulle`, `brighton`, `southleigh`, `santenay`, `ho`, `roma`, `grandboisborne`,
-`berlijn`, `berlijnborne` and `oldeouwer`. `--skip-destination
+`berlijn`, `berlijnborne`, `oldeouwer`, `haldenmuhle`, `stubai`, `altenau`, `cauberg`,
+`roche` and `gent`. `--skip-destination
 voconce,alpedhuez` builds the map without them: it works on a copy of the
 workbook without the rows whose column lists only skipped keys, and without
 what depends on them (junctions no remaining segment reaches, Points on a
@@ -412,8 +445,8 @@ the A5 without the A36) goes, its two segments joined into one -,
 NaturalRegions rows of a dropped junction). Rows with an empty column are
 always kept. Without the option, the whole map is built. `--print-skip-destination`
 does the same for the print SVG/PDF only; the pre-commit hook uses it to keep
-the destinations in France, Italy and England out (that map focuses on the
-Alps) of `holidays-kaart.svg`/`.pdf`, and writes them
+the destinations in France, Italy, England and the far-away ones (Altenau,
+Landal Cauberg, La Roche-en-Ardenne, ...) out (that map focuses on the Alps) of `holidays-kaart.svg`/`.pdf`, and writes them
 into `holidays-complete.svg` instead.
 
 A switched-on destination's routes have a translucent golden glow behind

@@ -4120,6 +4120,14 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 dx, dy = river_pos[o][0] - bx, river_pos[o][1] - by
                 along = dx * t[0] + dy * t[1]
                 mirrored = (bx + 2 * along * t[0] - dx, by + 2 * along * t[1] - dy)
+                # a mouth already in its real direction from the bridge
+                # stays (the Westerschelde from the Kennedytunnel to the sea)
+                rg = river_data.get('geo', {})
+                if o in rg and node in rg:
+                    rx, ry = rg[o][0] - rg[node][0], rg[o][1] - rg[node][1]
+                    ang = lambda vx, vy: abs(math.atan2(vx * ry - vy * rx, vx * rx + vy * ry))
+                    if ang(dx, dy) <= ang(mirrored[0] - bx, mirrored[1] - by):
+                        continue
                 if ridge_crossings(mirrored, o) > ridge_crossings(river_pos[o], o):
                     continue  # never across a mountain ridge (the Inn's source at Maloja)
                 river_pos[o] = mirrored
@@ -5416,6 +5424,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
     # river positions: project River Junctions geographically the same way,
     # snap bridge-point positions from the already-built road polylines
     river_pos = {}
+    river_geo = {}
     river_segs = []
     if 'River Junctions' in wb.sheetnames and 'River Segments' in wb.sheetnames:
         wsrj = wb['River Junctions']
@@ -5520,7 +5529,10 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
             seg_count[sg['to']] += 1
         for sg in river_segs:
             for end, nbr in ((sg['from'], sg['to']), (sg['to'], sg['from'])):
-                if rj_type.get(end) != 'end' or seg_count[end] != 1 or nbr not in river_pos or end not in river_pos:
+                # (a mouth too: the Westerschelde's at Vlissingen, placed
+                # among the roads around it, landed south of Antwerpen)
+                if rj_type.get(end) not in ('end', 'mouth') or seg_count[end] != 1 \
+                        or nbr not in river_pos or end not in river_pos:
                     continue
                 ge, gn = geo_xy(end), geo_xy(nbr)
                 if not ge or not gn:
@@ -5533,6 +5545,15 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
                 turn = abs(math.degrees(math.atan2(gvx * svy - gvy * svx, gvx * svx + gvy * svy))) if sl > 1e-6 else 180
                 if turn > 45 or not (0.5 <= sl / gl <= 2.0):
                     river_pos[end] = (river_pos[nbr][0] + gvx, river_pos[nbr][1] + gvy)
+                    if rj_type.get(end) == 'mouth':
+                        print(f"river mouth {end} put at its real offset from {nbr} "
+                              f"(was {turn:.0f}° off, {sl / gl:.2f}x as long)", file=sys.stderr)
+        # real positions of the mouths and their neighbours, so a mouth is
+        # never mirrored across a road to the side its river doesn't go to
+        for sg in river_segs:
+            for end, nbr in ((sg['from'], sg['to']), (sg['to'], sg['from'])):
+                if rj_type.get(end) == 'mouth' and geo_xy(end) and geo_xy(nbr):
+                    river_geo[end], river_geo[nbr] = geo_xy(end), geo_xy(nbr)
 
     # mountain ridges: chains like the rivers, through Ridge Nodes (where a
     # ridge begins, ends or bends) and the passes and tunnels roads cross
@@ -5639,7 +5660,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
     progress('tekenen')
     svg, road_colours, width, height, segments_geo, label_stats = render_map(
         junctions, segments, pos, roads, points, border_data or {}, border_node_pos,
-        river_data={'segments': river_segs, 'pos': river_pos} if river_segs else None,
+        river_data={'segments': river_segs, 'pos': river_pos, 'geo': river_geo} if river_segs else None,
         ridge_data={'segments': ridge_segs, 'pos': ridge_pos} if ridge_segs else None,
         ambiguous_crossings=ambiguous, tube_style_hierarchies=tube_style_hierarchies, pois=pois,
         regions=regions, tube_angles=tube_angles, cities=cities, terrain=terrain, destinations=destinations,
@@ -5807,9 +5828,16 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
         f'  #stage.on-{d["key"]} .ov-{d["key"]} {{ display:block !important; }}\n'
         f'  #stage.on-{d["key"]}:not(.z1) .overview-label.ol-{d["key"]} {{ display:block; }}\n'
         f'  #stage.on-{d["key"]} .glow.gl-{d["key"]} {{ display:block; }}' for d in dests)
-    dest_buttons = ''.join(
-        f'\n    <button class="dest-toggle{" active" if d["default"] else ""}" data-dest="{d["key"]}" '
-        f'title="{html_lib.escape(d["title"])}">{d["sym"]}</button>' for d in dests)
+    # one toggle per group (DESTINATION_GROUPS): it switches all its destinations
+    dest_buttons = ''
+    for g in DESTINATION_GROUPS:
+        members = [d for d in dests if d['group'] == g['key']]
+        if not members:
+            continue
+        tip = f"{g['label']}: " + ', '.join(d['label'] for d in members)
+        dest_buttons += (f'\n    <button class="dest-toggle group-toggle{" active" if g["default"] else ""}" '
+                         f'data-dests="{" ".join(d["key"] for d in members)}" '
+                         f'title="{html_lib.escape(tip)}">{g["sym"]}</button>')
     stage_classes = ' '.join(['pois-on', 'distances-on'] + [f'on-{d["key"]}' for d in dests if d['default']])
 
     html = f'''<!DOCTYPE html>
@@ -5838,6 +5866,7 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
                        border-radius:6px; cursor:pointer; box-shadow:0 1px 3px rgba(0,0,0,0.2); }}
   #controls button:active {{ background:#eee; }}
   #controls button.active {{ background:#2C6BD1; color:white; }}
+  #controls button.group-toggle {{ font-size:14px; font-weight:bold; }}
   #controlsToggle.open {{ background:#2C6BD1; color:white; }}
   #gpsMarker {{ display:none; }}
   /* point names (.point-label) show exactly when their marker does: they
@@ -5914,10 +5943,11 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
   const MAP_MAX_ZOOM = {MAP_MAX_ZOOM};
   const ROAD_ZOOM_LEVELS = {json.dumps(ROAD_ZOOM_LEVELS)};  // scale per road zoom stage (Zoomniveau)
   const overviewLabels = stage.querySelectorAll('.ovs');
-  // destination toggles: a destination's routes (zoomed out) and glow
+  // group toggles: each switches its destinations' routes (zoomed out) and glow
   document.querySelectorAll('.dest-toggle').forEach(b => {{
     b.onclick = () => {{
-      const on = stage.classList.toggle('on-' + b.dataset.dest);
+      const on = !b.classList.contains('active');
+      b.dataset.dests.split(' ').forEach(k => stage.classList.toggle('on-' + k, on));
       b.classList.toggle('active', on);
     }};
   }});
@@ -6222,95 +6252,148 @@ _ALT_ARDENNES = ["Baraque de Fraiture", "Léglise (E25/E411)"]                 #
 _ALT_REIMS = ["Arras (A1/A26)", "Troyes (A26/A5)"]                            # Lille - A26 - Reims - A5
 _ALT_ROUEN = ["Péronne (A1/A29)", "Neufchâtel-en-Bray", "Tours-Nord"]         # A29 - A28 Rouen/Le Mans - A10
 MAP_DESTINATIONS = [
-    dict(key='berwang', label='Berwang', sym='Be', start='Vught', to='Berwang', default=True,
+    dict(key='berwang', label='Berwang', sym='Be', start='Vught', to='Berwang',
          alternatives=[_ALT_A6_A7, _ALT_A81, _ALT_A3_A7]),
-    dict(key='serfaus', label='Serfaus', sym='Se', start='Vught', to='Serfaus', via=['Lindau'], default=True,
+    dict(key='serfaus', label='Serfaus', sym='Se', start='Vught', to='Serfaus', via=['Lindau'],
          alternatives=[_ALT_A81, _ALT_A3_A7, ["Memmingen", "Grenztunnel Füssen", "Fernpass", "Zams-Landeck Ost"]]),
-    dict(key='valgardena', label='Val Gardena', sym='VG', start='Vught', to='St. Ulrich', default=False,
+    dict(key='valgardena', label='Val Gardena', sym='VG', start='Vught', to='St. Ulrich',
          alternatives=[["Reschenpass", "Meran", "Bozen Süd"],                          # Reschenpass, all year
                        ["Haiming-Ötztal", "Timmelsjoch", "Meran", "Bozen Süd"]]),     # Timmelsjoch, summer only
     # Alps, so also on the standard print map: A12 to Haiming-Ötztal and up the B186 to Längenfeld
-    dict(key='oetztal', label='Camping Ötztal', sym='Öt', start='Vught', to='Camping Ötztal', default=False),
-    dict(key='bentheim', label='Bad Bentheim', sym='BB', start='Vught', to='Bad Bentheim', default=False),
-    dict(key='soetehaert', label='Soete Haert', sym='SH', start='Vught', to='Soete Haert', default=False),
-    dict(key='wirfttal', label='Wirfttal', sym='Wi', start='Vught', to='Wirfttal', default=False),
-    dict(key='coffeeride', label='Coffee Ride', sym='CR', start='Vught', to='Coffee Ride', default=False),
+    dict(key='oetztal', label='Camping Ötztal', sym='Öt', start='Vught', to='Camping Ötztal'),
+    dict(key='bentheim', label='Bad Bentheim', sym='BB', start='Vught', to='Bad Bentheim'),
+    # Soete Haert/Port Greve (Schouwen-Duiveland): over Hellegatsplein and the N59 (Grevelingendam); or the A15
+    # to Brielle and the N57 over the Haringvlietdam and the Brouwersdam; or the A58 to Goes and the N256 over the
+    # Zeelandbrug; or the A58 to Middelburg and the N57 over the Veerse Gatdam and the Oosterscheldekering
+    dict(key='soetehaert', label='Soete Haert/Port Greve', sym='SH', start='Vught', to='Soete Haert',
+         alternatives=[['Ridderkerk', 'Brielle (A15/N57)'],
+                       ['Knooppunt De Poel', 'Zierikzee (N59/N256)'],
+                       ['Middelburg-Oost (A58/N57)', 'Burgh-Haamstede (N57/N652)']]),
+    dict(key='wirfttal', label='Wirfttal', sym='Wi', start='Vught', to='Wirfttal'),
+    dict(key='coffeeride', label='Coffee Ride', sym='CR', start='Vught', to='Coffee Ride'),
     # France: only built in full (--skip-destination voconce,alpedhuez leaves them out entirely)
-    dict(key='voconce', label='le Voconce', sym='LV', start='Vught', to='le Voconce', default=False,
+    dict(key='voconce', label='le Voconce', sym='LV', start='Vught', to='le Voconce',
          via=['Leonard', 'Metz-Nord', 'Les Échets', 'Ternay'],   # Brussel - E411; A46 east of Lyon
          alternatives=[["Leonard", "Metz-Nord", "Lyon-Perrache"],    # through Lyon (Fourvière tunnel), a little shorter
                        _ALT_ARDENNES + ['Les Échets', 'Ternay'], _ALT_REIMS + ['Les Échets', 'Ternay']]),
-    dict(key='alpedhuez', label="Alpe d'Huez", sym='AH', start='Vught', to="Alpe d'Huez", default=False,
+    dict(key='alpedhuez', label="Alpe d'Huez", sym='AH', start='Vught', to="Alpe d'Huez",
          via=['Leonard', 'Metz-Nord', 'Les Échets'],                                    # E411, A6, A46, A432
          alternatives=[["Leonard", "Metz-Nord", "Dijon (A31", "Bourg-en-Bresse", "Pont-d'Ain"],   # A39/A40/A42
                        _ALT_ARDENNES + ['Les Échets'], _ALT_REIMS + ['Les Échets']]),
-    dict(key='grandbois', label='Grand Bois', sym='GB', start='Vught', to='Grand Bois', default=False,
+    dict(key='grandbois', label='Grand Bois', sym='GB', start='Vught', to='Grand Bois',
          via=['Leonard', 'Metz-Nord', 'Les Échets', 'Ternay'],                                     # A46 east of Lyon
          alternatives=[_ALT_ARDENNES + ['Les Échets', 'Ternay'], _ALT_REIMS + ['Les Échets', 'Ternay']]),
     # west of France: Antwerpen - E17 - Lille - A1 - Paris (A3/A86) - A10 - A71 - A20
-    dict(key='petitebrenne', label='La Petite Brenne', sym='PB', start='Vught', to='La Petite Brenne', default=False),
+    dict(key='petitebrenne', label='La Petite Brenne', sym='PB', start='Vught', to='La Petite Brenne'),
     # the Dordogne: main route over Vierzon and the A20; the alternative the A10 on to Poitiers and the N10 to
     # Angoulême, then the D939 to Périgueux (Rastignac), via Ribérac and Mussidan (le Couderc) or the D674 (Chaudeau)
-    dict(key='rastignac', label='Rastignac', sym='Ra', start='Vught', to='Château de Rastignac', default=False,
+    dict(key='rastignac', label='Rastignac', sym='Ra', start='Vught', to='Château de Rastignac',
          via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'Périgueux-Est'],
                                                   _ALT_ROUEN + ['Poitiers-Sud', 'Périgueux-Est']]),
-    dict(key='couderc', label='le Couderc', sym='LC', start='Vught', to='le Couderc', default=False,
+    dict(key='couderc', label='le Couderc', sym='LC', start='Vught', to='le Couderc',
          via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'Mussidan (A89'],
                                                   _ALT_ROUEN + ['Poitiers-Sud', 'Mussidan (A89']]),
     # alternatives: the A10 on past Poitiers to Bordeaux and the A62 (also via Rouen and Le Mans)
-    dict(key='eglantiere', label="L'Eglantière", sym='LE', start='Vught', to="L'Eglantière", default=False,
+    dict(key='eglantiere', label="L'Eglantière", sym='LE', start='Vught', to="L'Eglantière",
          alternatives=[['Poitiers-Sud', 'Bordeaux-Lormont'], _ALT_ROUEN + ['Bordeaux-Lormont']]),
-    dict(key='lectoure', label='Lac des Trois Vallées', sym='TV', start='Vught', to='Lac des Trois Vallées', default=False,
+    dict(key='lectoure', label='Lac des Trois Vallées', sym='TV', start='Vught', to='Lac des Trois Vallées',
          alternatives=[['Poitiers-Sud', 'Bordeaux-Lormont'], _ALT_ROUEN + ['Bordeaux-Lormont']]),
     # A89 on past La Bachellerie and Périgueux to Montpon-Ménestérol
-    dict(key='chaudeau', label='Chaudeau', sym='DC', start='Vught', to='Chaudeau', default=False,
+    dict(key='chaudeau', label='Chaudeau', sym='DC', start='Vught', to='Chaudeau',
          via=['Vierzon (A71/A20)'], alternatives=[['Poitiers-Sud', 'La Couronne'],
                                                   _ALT_ROUEN + ['Poitiers-Sud', 'La Couronne']]),
     # A71 on from Vierzon to Clermont-Ferrand, the A75 to Saint-Flour
-    dict(key='taillade', label='La Taillade', sym='Ta', start='Vught', to='La Taillade', default=False),
+    dict(key='taillade', label='La Taillade', sym='Ta', start='Vught', to='La Taillade'),
     # the A7 south of Valence: Montélimar-Sud, and on to Sénas for the Verdon (D561, A51)
-    dict(key='chamarade', label='La Chamarade', sym='Cm', start='Vught', to='La Chamarade', default=False,
+    dict(key='chamarade', label='La Chamarade', sym='Cm', start='Vught', to='La Chamarade',
          via=['Leonard', 'Metz-Nord', 'Les Échets', 'Ternay'],
          alternatives=[_ALT_ARDENNES + ['Les Échets', 'Ternay'], _ALT_REIMS + ['Les Échets', 'Ternay']]),
-    dict(key='enriou', label="Domaine d'Enriou", sym='DE', start='Vught', to="Domaine d'Enriou", default=False,
+    dict(key='enriou', label="Domaine d'Enriou", sym='DE', start='Vught', to="Domaine d'Enriou",
          via=['Leonard', 'Metz-Nord', 'Les Échets', 'Ternay'],
          alternatives=[_ALT_ARDENNES + ['Les Échets', 'Ternay'], _ALT_REIMS + ['Les Échets', 'Ternay']]),
     # Italy: over the Gotthard (A2), through the Fréjus tunnel (A43/A32) about as far, or through
     # Austria over the Reschenpass (Vinschgau, A22, SR450 Affi - Peschiera, A4 past Milano)
-    dict(key='betulle', label='Le Betulle', sym='LB', start='Vught', to='Le Betulle', default=False,
+    dict(key='betulle', label='Le Betulle', sym='LB', start='Vught', to='Le Betulle',
          via=['Verzweigung Augst'],
          alternatives=[["Leonard", "Metz-Nord", "Chambéry"], ["Reschenpass", "Meran", "Bozen Süd", "Affi"],
                        ["Kriessern", "Bellinzona-Nord"]]),                    # A13 San Bernardino
     # England: E40 to Calais, the ferry to Dover, M20/M26/M25
-    dict(key='brighton', label='Brighton Sun Club', sym='BS', start='Vught', to='Brighton Sun Club', default=False),
-    dict(key='southleigh', label='Southleigh Manor', sym='SM', start='Vught', to='Southleigh Manor', default=False),
+    dict(key='brighton', label='Brighton Sun Club', sym='BS', start='Vught', to='Brighton Sun Club'),
+    dict(key='southleigh', label='Southleigh Manor', sym='SM', start='Vught', to='Southleigh Manor'),
     # Burgundy: to the A31/A6 at Beaune, then the D974 past Meursault to Santenay
-    dict(key='santenay', label='Camping de Santenay', sym='Sa', start='Vught', to='Camping de Santenay', default=False, via=['Leonard'],
+    dict(key='santenay', label='Camping de Santenay', sym='Sa', start='Vught', to='Camping de Santenay', via=['Leonard'],
          alternatives=[_ALT_ARDENNES, _ALT_REIMS]),
     # from Borne: Denmark (A1 past Bremen, A7 through the Elbtunnel, E45, E20) and
     # Rome (the Gotthard, then the A1 from Milano past Bologna and Firenze)
-    dict(key='ho', label='Ho Feriecenter (Esbjerg)', sym='Ho', start='Borne', to='Ho Ferie- og Aktivitetscenter',
-         default=False),
-    dict(key='roma', label='Roma (Piazza Vidoni)', sym='Ro', start='Borne', to='Roma, Piazza Vidoni', default=False),
+    dict(key='ho', label='Ho Feriecenter (Esbjerg)', sym='Ho', start='Borne', to='Ho Ferie- og Aktivitetscenter'),
+    dict(key='roma', label='Roma (Piazza Vidoni)', sym='Ro', start='Borne', to='Roma, Piazza Vidoni'),
     # Grand Bois from Borne through Mulhouse: the A5 to Neuenburg and the A36 past Besançon to Beaune;
     # the alternative the A35 through Alsace (Strasbourg - Colmar) to Mulhouse
-    dict(key='grandboisborne', label='Grand Bois (vanuit Borne)', sym='GN', start='Borne', to='Grand Bois',
-         default=False, via=['Dreieck Neuenburg', 'Les Échets', 'Ternay'],
+    dict(key='grandboisborne', label='Grand Bois (vanuit Borne)', sym='GN', start='Borne', to='Grand Bois', via=['Dreieck Neuenburg', 'Les Échets', 'Ternay'],
          alternatives=[['Innenheim', 'Mulhouse (A35/A36)']]),
     # Berlin, Steigenberger Am Kanzleramt: from Vught (shortest over Arnhem and the
     # A30; the A2 from the Ruhr past Bielefeld as the alternative) and from Borne (A30)
-    dict(key='berlijn', label='Berlijn (vanuit Vught)', sym='BV', start='Vught', to='Steigenberger Hotel Am Kanzleramt',
-         default=False, alternatives=[['Bielefeld']]),
+    dict(key='berlijn', label='Berlijn (vanuit Vught)', sym='BV', start='Vught', to='Steigenberger Hotel Am Kanzleramt', alternatives=[['Bielefeld']]),
     dict(key='berlijnborne', label='Berlijn (vanuit Borne)', sym='BN', start='Borne',
-         to='Steigenberger Hotel Am Kanzleramt', default=False),
+         to='Steigenberger Hotel Am Kanzleramt'),
     # Olde Ouwer (Lytse Polder 5, Friesland): from Vught the A27 over the Stichtse Brug and the A6
     # through Flevoland to Joure; from Borne (same toggle) the N35 past Nijverdal and Heino to Zwolle,
     # the A28 and the A32 to Heerenveen - or the A1 and the A50 past Kampen (N50) onto the A6
-    dict(key='oldeouwer', label='Olde Ouwer', sym='OO', start='Vught', to='Olde Ouwer', default=False,
+    dict(key='oldeouwer', label='Olde Ouwer', sym='OO', start='Vught', to='Olde Ouwer',
          via=['Knooppunt Almere'],
          also=[dict(start='Borne', via=['Wierden', 'Knooppunt Lankhorst'],
                     alternatives=[['Beekbergen', 'Knooppunt Hattemerbroek', 'Knooppunt Emmeloord']])]),
+    # Allgäu: the A7 past Memmingen to exit Bad Grönenbach, local roads past Kiesels
+    dict(key='haldenmuhle', label='Haldenmühle', sym='HM', start='Vught', to='Haldenmühle'),
+    # Stubaital: the A13 to Schönberg, the B183/L232 past Neustift to the Mutterbergalm
+    dict(key='stubai', label='Stubai (Stubaier Gletscher)', sym='SG', start='Vught', to='Stubaier Gletscher'),
+    # Harz: the A44 to Kassel, the A7 north to Seesen, the B243/B242 over Clausthal-Zellerfeld
+    dict(key='altenau', label='Altenau (Harz)', sym='Al', start='Vught', to='Altenau',
+         also=[dict(start='Borne')]),   # from Borne: A1, A30, A2 to Hannover, the A7 south to Seesen
+    # Valkenburg: the A2 to Kruisdonk, the A79 to exit Valkenburg, up the Cauberg
+    dict(key='cauberg', label='Landal Cauberg', sym='Ca', start='Vught', to='Landal Cauberg'),
+    dict(key='roche', label='La Roche-en-Ardenne', sym='LR', start='Vught', to='La Roche-en-Ardenne'),
+    # Gent (Korenmarkt): from Borne (A1/A50/A59/A58, Antwerpen, the E17 through the Kennedytunnel) and
+    # from Alpe d'Huez (A43/A6/A5/A26/A1 past Lille, the A22/E17), both to Gent-Centrum and the B401
+    dict(key='gent', label='Gent', sym='Gt', start='Borne', to='Gent (Korenmarkt)',
+         also=[dict(start="Alpe d'Huez", via=['Troyes (A26/A5)', 'Arras (A1/A26)'],   # A5/A26 past Reims
+                    alternatives=[['Wissous']])]),                                    # A6/A1 past Paris
 ]
+
+# the destinations in groups, one toggle per group in Weergave (`default`: on
+# when the page opens - and on paper the glow of their routes); every
+# destination is in exactly one group
+DESTINATION_GROUPS = [
+    dict(key='gezin', label='Gezinsvakantie', sym='GV', default=True,
+         members=['berwang', 'serfaus', 'stubai', 'soetehaert', 'bentheim', 'wirfttal', 'cauberg']),
+    dict(key='vroeger', label='Gezinsvakantie vroeger', sym='VR', default=False,
+         members=['oetztal', 'haldenmuhle', 'altenau', 'betulle',
+                  'grandbois', 'grandboisborne', 'santenay', 'petitebrenne', 'rastignac', 'couderc', 'chaudeau',
+                  'eglantiere', 'lectoure', 'taillade', 'chamarade', 'enriou',
+                  'ho', 'brighton', 'southleigh']),
+    dict(key='misc', label='Miscellaneous', sym='MI', default=False,
+         members=['oldeouwer', 'roma', 'berlijn', 'berlijnborne', 'coffeeride', 'roche', 'gent', 'voconce',
+                  'valgardena', 'alpedhuez']),
+]
+
+
+def _assign_destination_groups():
+    """Each destination's group and default (its group's), checking that
+    every destination is in exactly one group."""
+    keys = [d['key'] for d in MAP_DESTINATIONS]
+    seen = [k for g in DESTINATION_GROUPS for k in g['members']]
+    dup = sorted({k for k in seen if seen.count(k) > 1})
+    missing = sorted(set(keys) - set(seen))
+    unknown = sorted(set(seen) - set(keys))
+    if dup or missing or unknown:
+        raise SystemExit(f'DESTINATION_GROUPS: twice {dup}, in no group {missing}, unknown {unknown}')
+    for g in DESTINATION_GROUPS:
+        for d in MAP_DESTINATIONS:
+            if d['key'] in g['members']:
+                d['group'], d['default'] = g['key'], g['default']
+
+
+_assign_destination_groups()
 SKIPPED_DESTINATIONS = set()   # --skip-destination: keys left out of the build
 CORRIDOR_GLOW_COLOUR = "#FFC83D"
 CORRIDOR_GLOW_WIDTH = 30.0
@@ -6365,7 +6448,8 @@ def destination_routes(xlsx_path=None):
                     run_km += G[path[i]][path[i + 1]]['distance']
             if not any(path is m_ for m_ in mains):
                 alt_pairs |= set(pairs) - main_pairs
-        out.append(dict(key=d['key'], label=d['label'], sym=d['sym'], default=d['default'], target=main[-1],
+        out.append(dict(key=d['key'], label=d['label'], sym=d['sym'], default=d['default'], group=d['group'],
+                        target=main[-1],
                         title=f"Route: {' / '.join([d['start']] + [a['start'] for a in d.get('also', [])])} → {d['label']}",
                         main=main_pairs, alt=alt_pairs, overview=overview))
     return out

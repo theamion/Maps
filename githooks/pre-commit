@@ -32,7 +32,7 @@ echo "pre-commit: rebuilding holidays.html and the printable map (follow it with
 { python3 "$root/mapmaking.py" --output "$root/holidays.html" \
         --print-svg "$root/holidays-kaart.svg" --print-pdf "$root/holidays-kaart.pdf" \
         --print-paper 4A0 --print-orientation portrait --route-svg-dir "$root" \
-        --print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,santenay,ho,roma,grandboisborne,berlijn,berlijnborne,oldeouwer \
+        --print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,santenay,ho,roma,grandboisborne,berlijn,berlijnborne,oldeouwer,altenau,cauberg,roche,gent \
         --print-svg-complete "$root/holidays-complete.svg" 2>&1 > /dev/null; echo $? > "$log.status"; } | tee "$log" >&2
 if [ "$(cat "$log.status")" != 0 ]; then
     echo "pre-commit: mapmaking.py failed, commit stopped (use --no-verify to commit without the page)." >&2
