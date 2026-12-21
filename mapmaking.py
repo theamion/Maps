@@ -2215,11 +2215,18 @@ def junction_circle_svg(cx, cy, jtype, tier, colours_here=None):
             f'fill="white" stroke="#2C2C2A" stroke-width="{ow:.1f}"/>')
 
 
+def destination_symbol_half(tier='Large'):
+    """Half the side of destination_symbol_svg's square, its outline
+    included: what labels must keep clear of."""
+    style = TIER_STYLE.get(tier, TIER_STYLE['Large'])
+    return style['radius_px'] + style['outline_px'] * 2.1 + 2.2
+
+
 def destination_symbol_svg(cx, cy, tier='Large'):
     """A holiday destination: a circle inside a square."""
     style = TIER_STYLE.get(tier, TIER_STYLE['Large'])
     r, ow = style['radius_px'], style['outline_px']
-    h = r + ow * 1.6 + 2.2
+    h = destination_symbol_half(tier)
     return (f'<rect x="{cx - h:.1f}" y="{cy - h:.1f}" width="{2 * h:.1f}" height="{2 * h:.1f}" rx="1.2" '
             f'fill="white" stroke="#1A1A18" stroke-width="{ow:.1f}"/>'
             f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="white" stroke="#1A1A18" stroke-width="{ow:.1f}"/>'
@@ -2886,6 +2893,7 @@ COUNTRY_NAMES = {
     'DK': 'Danmark', 'UK': 'United Kingdom',
 }
 LAND_RASTER_MAX = 2000        # the land/sea tint image: at most this many pixels along its longer side
+LAND_MASK_SEQ = [0]           # numbers the land masks (one per map drawn)
 
 
 def colour_countries(adjacent):
@@ -2906,7 +2914,8 @@ def land_raster(width, height, barriers, country_seeds, sea_seeds, adjacent):
     continuations to the map's edge are drawn as walls, every enclosed area
     is filled from the junctions in it (their Country decides whose it is)
     or from just off the coast's water side (the sea). Returns (data-URI
-    PNG, lookup(x, y) -> country code / 'SEA' / None, tint per country)."""
+    PNG, lookup(x, y) -> country code / 'SEA' / None, tint per country,
+    data-URI PNG mask of the land)."""
     import base64, io
     from PIL import Image, ImageDraw, ImageFilter
     k = LAND_RASTER_MAX / max(width, height)
@@ -2954,13 +2963,18 @@ def land_raster(width, height, barriers, country_seeds, sea_seeds, adjacent):
     img_p.putpalette(pal)
     img_p.save(buf, format='PNG', optimize=True)
     uri = 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode('ascii')
+    # the land as a mask (white land, black sea): nature areas are clipped to it
+    sea = {v for v, c in owner.items() if c == 'SEA'}
+    buf = io.BytesIO()
+    img.point(lambda v: 0 if v in sea else 255).convert('1').save(buf, format='PNG', optimize=True)
+    mask_uri = 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode('ascii')
 
     def lookup(x, y):
         px, py = int(x * k), int(y * k)
         if not (0 <= px < W and 0 <= py < H):
             return None
         return owner.get(img.getpixel((px, py)))
-    return uri, lookup, tints
+    return uri, lookup, tints, mask_uri
 
 
 def ray_to_edge(p, direction, width, height):
@@ -3177,45 +3191,70 @@ def load_city_labels(wb, geo_pos, pos, centre_lat, centre_lon, cos_lat):
     return cities
 
 
+RIGID_LAKE_MAX = 6.5        # map units: a lake up to this size keeps its real shape; a bigger one (the
+                            # IJsselmeer, roads all along its shores) follows the roads corner by corner
+ANCHOR_ROADS = 4           # a hidden point moves along with this many of its nearest roads
+ANCHOR_TURN_FADE = (1.0, 3.0)  # map units: up to the first a point turns with its road, past the second not at all
+
+
 def road_anchor(gx, gy, geo_pos, segments, edge_geo=None):
-    """A hidden point tied to the road nearest to it (real geography): that
-    segment, how far along it the point lies (0-1) and how far to which side
-    (normalised units, + = right of From -> To in screen coordinates) - so
-    on the schematic map the point keeps its place beside the road as drawn
-    (anchored_point). The road's real course is its junctions plus the
-    bridges, tunnels and fuel stations on it (edge_geo: edge -> [(fraction,
-    x, y)]), not just the straight line between its ends: the A5 bends west
-    of that line, and the Black Forest's edge with it."""
-    best = None
+    """A hidden point tied to the roads nearest to it (real geography): per
+    road the nearest spot on its real course (its junctions plus the bridges,
+    tunnels and fuel stations on it - edge_geo: edge -> [(fraction, x, y)] -
+    so the A5's bend west of the straight line counts), as (edge, fraction
+    along it, the point's offset from that spot, its distance, the course's
+    direction there and its length). anchored_point places the point beside
+    each of these roads as drawn and blends them, nearest weighing most."""
+    found = []
     for sg in segments:
         a, b = geo_pos.get(sg['from']), geo_pos.get(sg['to'])
         if not a or not b:
             continue
         course = [(0.0, a[0], a[1])] + sorted((edge_geo or {}).get(sg['edge_id'], [])) + [(1.0, b[0], b[1])]
+        length = sum(math.hypot(q[1] - p[1], q[2] - p[2]) for p, q in zip(course, course[1:]))
+        best = None
         for (f1, x1, y1), (f2, x2, y2) in zip(course, course[1:]):
             dx, dy = x2 - x1, y2 - y1
             L2 = dx * dx + dy * dy
             if L2 < 1e-12:
                 continue
-            u = ((gx - x1) * dx + (gy - y1) * dy) / L2
-            if not 0.0 <= u <= 1.0:
-                continue
-            d = (dx * (gy - y1) - dy * (gx - x1)) / math.sqrt(L2)
-            if best is None or abs(d) < abs(best[2]):
-                best = (sg['edge_id'], f1 + (f2 - f1) * u, d)
-    return best
+            u = max(0.0, min(1.0, ((gx - x1) * dx + (gy - y1) * dy) / L2))
+            ox, oy = gx - (x1 + u * dx), gy - (y1 + u * dy)
+            dist = math.hypot(ox, oy)
+            if best is None or dist < best[3]:
+                best = (sg['edge_id'], f1 + (f2 - f1) * u, (ox, oy), dist, math.atan2(dy, dx), length)
+        if best:
+            found.append(best)
+    found.sort(key=lambda t: t[3])
+    return found[:ANCHOR_ROADS] or None
 
 
-def anchored_point(anchor, polylines):
-    """Where a road_anchor lies on the schematic map: at its share of the
-    road as drawn, at the same distance to the same side."""
-    eid, t, d = anchor
-    poly = polylines.get(eid)
-    if not poly or len(poly) < 2:
-        return None
-    (x, y), ang = point_at_fraction_on_polyline(poly, t)
-    ux, uy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
-    return (x - uy * d, y + ux * d)
+def anchored_point(anchors, polylines):
+    """Where a road_anchor lies on the schematic map. Beside each road: at
+    its share of the road as drawn, the real offset scaled like the road
+    (drawn length / real length) and - when close - turned like the road
+    was turned by the layout, so the point stays on its side of it; a far
+    road doesn't turn it (its angle would swing the point round). The
+    results are blended by 1 / distance^2."""
+    acc = wsum = 0.0
+    accy = 0.0
+    for eid, t, (ox, oy), dist, geo_ang, length in anchors or []:
+        poly = polylines.get(eid)
+        if not poly or len(poly) < 2:
+            continue
+        drawn = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(poly, poly[1:]))
+        scale = max(0.5, min(2.0, drawn / length)) if length > 1e-9 else 1.0
+        (x, y), ang = point_at_fraction_on_polyline(poly, t)
+        turn = math.radians(ang) - geo_ang
+        turn = math.atan2(math.sin(turn), math.cos(turn))
+        lo, hi = ANCHOR_TURN_FADE
+        turn *= max(0.0, min(1.0, (hi - dist) / (hi - lo)))
+        c, s = math.cos(turn), math.sin(turn)
+        w = 1.0 / (dist * dist + 0.05)
+        acc += w * (x + scale * (c * ox - s * oy))
+        accy += w * (y + scale * (s * ox + c * oy))
+        wsum += w
+    return (acc / wsum, accy / wsum) if wsum else None
 
 
 def load_natural_regions(wb, geo_pos=None, pos=None, centre_lat=None, centre_lon=None, cos_lat=None, segments=None,
@@ -3262,9 +3301,34 @@ def load_natural_regions(wb, geo_pos=None, pos=None, centre_lat=None, centre_lon
             gy = (centre_lat - lat) * UNIT_PER_DEGREE
             r['corners'].append((order or 0, 'P', (city_schematic_pos(gx, gy, geo_pos, pos),
                                                    road_anchor(gx, gy, geo_pos, segments or [], edge_geo))))
+            r.setdefault('geo', []).append((order or 0, gx, gy))
     for r in regions:
         r['corners'].sort(key=lambda c: c[0])
+        # a lake drawn from hidden points only (Bodensee, Lago Maggiore, ...),
+        # up to RIGID_LAKE_MAX across, keeps its real shape: its centre moves with the roads around it,
+        # its outline is the real one at the map's local scale - corner by
+        # corner, each tied to a different road, it would crumple up
+        geo = r.pop('geo', [])
+        extent = max((math.dist(a[1:], b[1:]) for a in geo for b in geo), default=0.0)
+        if (r['kind'] == 'water' and r['corners'] and len(geo) == len(r['corners']) and geo_pos is not None
+                and extent <= RIGID_LAKE_MAX):
+            cx, cy = sum(g[1] for g in geo) / len(geo), sum(g[2] for g in geo) / len(geo)
+            k = local_map_scale(cx, cy, geo_pos, pos)
+            r['rigid'] = dict(centre=(city_schematic_pos(cx, cy, geo_pos, pos),
+                                      road_anchor(cx, cy, geo_pos, segments or [], edge_geo)),
+                              offsets=[(k * (gx - cx), k * (gy - cy)) for _o, gx, gy in sorted(geo)])
     return regions
+
+
+def local_map_scale(gx, gy, geo_pos, pos, k=6):
+    """How much the schematic map stretches the real one round (gx, gy):
+    the median ratio of drawn to real distance between the k junctions
+    nearest to it (kept within 0.6-1.6)."""
+    near = sorted((math.hypot(g[0] - gx, g[1] - gy), jid) for jid, g in geo_pos.items() if jid in pos)[:k]
+    ratios = sorted(math.dist(pos[a], pos[b]) / math.dist(geo_pos[a], geo_pos[b])
+                    for i, (_d, a) in enumerate(near) for _e, b in near[i + 1:]
+                    if math.dist(geo_pos[a], geo_pos[b]) > 0.5)
+    return max(0.6, min(1.6, ratios[len(ratios) // 2])) if ratios else 1.0
 
 
 def rounded_polygon_path(pts, radius):
@@ -3377,7 +3441,11 @@ def region_blobs_svg(regions, junctions, pos, X, Y, polylines=None):
     for region in regions:
         if region.get('ordered'):
             corners = []
-            for _o, kind, v in region['corners']:
+            if region.get('rigid'):
+                city_like, anchor = region['rigid']['centre']
+                c = (anchored_point(anchor, polylines or {}) if anchor else None) or city_like
+                corners = [(X(c[0] + dx), Y(c[1] + dy)) for dx, dy in region['rigid']['offsets']]
+            for _o, kind, v in ([] if region.get('rigid') else region['corners']):
                 if kind == 'P':
                     city_like, anchor = v
                     q = (anchored_point(anchor, polylines or {}) if anchor else None) or city_like
@@ -3888,8 +3956,14 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # region blobs (Ardennes & Eifel, Sauerland, ...): fill goes in now, at
     # the very bottom, under borders/rivers/roads; the icon+name label is
     # added later, over the roads, so it stays legible
+    # (clipped to the land: an outline corner a little off the coast never
+    # puts a forest in the sea)
     region_blob_fill_svg, region_blob_label_svg = region_blobs_svg(regions or [], junctions, pos, X, Y, polylines)
-    parts.append(region_blob_fill_svg)
+    LAND_MASK_SEQ[0] += 1
+    land_mask_id = f'landmask{LAND_MASK_SEQ[0]}'   # unique: the html holds several maps
+    land_mask_slot = len(parts)
+    parts.append('')
+    parts.append(f'<g mask="url(#{land_mask_id})">{region_blob_fill_svg}</g>')
 
     # Compute river paths first (avoiding roads, which are already final),
     # then compute borders LAST of all three - now that both the road and
@@ -4539,9 +4613,14 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                      for jid, j in junctions.items()
                      if jid in pos and j['jtype'] not in ('BorderCrossing', 'Tripoint')
                      and str(j.get('country') or '').strip().upper() in COUNTRY_NAMES]
-    land_uri, land_at, land_tints = land_raster(width, height, barriers, country_seeds, sea_seeds, adjacent)
+    land_uri, land_at, land_tints, land_mask_uri = land_raster(width, height, barriers, country_seeds, sea_seeds,
+                                                               adjacent)
     parts[land_slot] = (f'<image class="land" x="0" y="0" width="{width:.0f}" height="{height:.0f}" '
                         f'preserveAspectRatio="none" href="{land_uri}" xlink:href="{land_uri}"/>')
+    parts[land_mask_slot] = (f'<defs><mask id="{land_mask_id}" maskUnits="userSpaceOnUse" x="0" y="0" '
+                             f'width="{width:.0f}" height="{height:.0f}"><image x="0" y="0" width="{width:.0f}" '
+                             f'height="{height:.0f}" preserveAspectRatio="none" href="{land_mask_uri}" '
+                             f'xlink:href="{land_mask_uri}"/></mask></defs>')
 
     # 2. country borders (background, computed last, drawn first)
     parts.extend(border_svg_paths)
@@ -4611,11 +4690,21 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     border_junctions = [(jid, j) for jid, j in junctions.items()
                         if jid in pos and j['jtype'] == 'BorderCrossing']
     junction_labels = {}
+    dest_targets = {dst.get('target') for dst in destinations or []}
+
+    def symbol_r(jid, j):
+        # a destination's square is bigger than its junction's circle
+        return (destination_symbol_half() if jid in dest_targets
+                else TIER_STYLE.get(j['tier'], TIER_STYLE['Medium'])['radius_px'])
+    # every junction's symbol first, so no name is put over a symbol whose
+    # own name comes later
+    for jid, j in normal_junctions + border_junctions:
+        sx, sy, r = X(pos[jid][0]), Y(pos[jid][1]), symbol_r(jid, j)
+        placer.add_box((sx - r, sy - r, sx + r, sy + r))
     for jid, j in normal_junctions + border_junctions:
         sx, sy = X(pos[jid][0]), Y(pos[jid][1])
-        r = TIER_STYLE.get(j['tier'], TIER_STYLE['Medium'])['radius_px']
+        r = symbol_r(jid, j)
         junction_labels[jid] = place_label(j['name'], sx, sy, r, occupied_label_boxes, placer=placer)
-        placer.add_box((sx - r, sy - r, sx + r, sy + r))
         # the label as drawn (font-size 9, baseline at ly), with the same
         # conservative width estimate the point labels use
         lx, ly, _leader, rot = junction_labels[jid]
@@ -5165,7 +5254,6 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # labels placed in tier order (Large first) so the most important names
     # get first pick of a clear spot; a leader line is drawn whenever a
     # label had to move further than a "close" distance to avoid a collision
-    dest_targets = {dst.get('target') for dst in destinations or []}
     for jid, j in normal_junctions:
         x, y = pos[jid]
         sx, sy = X(x), Y(y)
@@ -6215,6 +6303,13 @@ MAP_DESTINATIONS = [
          default=False, alternatives=[['Bielefeld']]),
     dict(key='berlijnborne', label='Berlijn (vanuit Borne)', sym='BN', start='Borne',
          to='Steigenberger Hotel Am Kanzleramt', default=False),
+    # Olde Ouwer (Lytse Polder 5, Friesland): from Vught the A27 over the Stichtse Brug and the A6
+    # through Flevoland to Joure; from Borne (same toggle) the N35 past Nijverdal and Heino to Zwolle,
+    # the A28 and the A32 to Heerenveen - or the A1 and the A50 past Kampen (N50) onto the A6
+    dict(key='oldeouwer', label='Olde Ouwer', sym='OO', start='Vught', to='Olde Ouwer', default=False,
+         via=['Knooppunt Almere'],
+         also=[dict(start='Borne', via=['Wierden', 'Knooppunt Lankhorst'],
+                    alternatives=[['Beekbergen', 'Knooppunt Hattemerbroek', 'Knooppunt Emmeloord']])]),
 ]
 SKIPPED_DESTINATIONS = set()   # --skip-destination: keys left out of the build
 CORRIDOR_GLOW_COLOUR = "#FFC83D"
@@ -6238,15 +6333,22 @@ def destination_routes(xlsx_path=None):
         if d['key'] in SKIPPED_DESTINATIONS:
             continue
         try:
-            ends = lambda chain: ([find_junction_by_name(junctions, d['start'])]
-                                  + [find_junction_by_name(junctions, n) for n in chain]
-                                  + [find_junction_by_name(junctions, d['to'])])
-            main, _ = build_main_route(G, ends(d.get('via', [])))
-            routes = [main] + [build_main_route(G, ends(chain))[0] for chain in d.get('alternatives', [])]
+            # the destination's own start, and any further starts ('also':
+            # the same destination from Borne as well as from Vught - one
+            # toggle, not a destination of its own)
+            mains, routes = [], []
+            for leg in [d] + list(d.get('also', [])):
+                ends = lambda chain, leg=leg: ([find_junction_by_name(junctions, leg['start'])]
+                                               + [find_junction_by_name(junctions, n) for n in chain]
+                                               + [find_junction_by_name(junctions, d['to'])])
+                m_, _ = build_main_route(G, ends(leg.get('via', [])))
+                mains.append(m_)
+                routes += [m_] + [build_main_route(G, ends(chain))[0] for chain in leg.get('alternatives', [])]
+            main = mains[0]
         except SystemExit:
             print(f"destination {d['label']}: route not found, left out", file=sys.stderr)
             continue
-        main_pairs = {frozenset(e) for e in zip(main, main[1:])}
+        main_pairs = {frozenset(e) for m_ in mains for e in zip(m_, m_[1:])}
         alt_pairs, overview = set(), set()
         for path in routes:
             pairs = [frozenset(e) for e in zip(path, path[1:])]
@@ -6261,10 +6363,10 @@ def destination_routes(xlsx_path=None):
                 if pr is not None:
                     run.append(pr)
                     run_km += G[path[i]][path[i + 1]]['distance']
-            if path is not main:
+            if not any(path is m_ for m_ in mains):
                 alt_pairs |= set(pairs) - main_pairs
         out.append(dict(key=d['key'], label=d['label'], sym=d['sym'], default=d['default'], target=main[-1],
-                        title=f"Route: {d['start']} → {d['label']}",
+                        title=f"Route: {' / '.join([d['start']] + [a['start'] for a in d.get('also', [])])} → {d['label']}",
                         main=main_pairs, alt=alt_pairs, overview=overview))
     return out
 # one tab per route in holidays.html, after the map. from: start (default
@@ -8275,8 +8377,9 @@ def workbook_without_destinations(xlsx_path, keys):
         for d in MAP_DESTINATIONS:
             if d['key'] in keys:
                 continue
-            for name in [d.get('start'), d.get('to')] + list(d.get('via') or []) \
-                    + [v for alt in d.get('alternatives') or [] for v in alt]:
+            for name in [d.get('start'), d.get('to')] + [v for leg in [d] + list(d.get('also', []))
+                                                         for v in [leg.get('start')] + list(leg.get('via') or [])
+                                                         + [x for alt in leg.get('alternatives') or [] for x in alt]]:
                 if name:
                     routed.add(str(name).strip().lower())
         num = lambda v: v if isinstance(v, (int, float)) else None

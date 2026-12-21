@@ -45,7 +45,7 @@ le Couderc, L'Eglantière, Lac des Trois Vallées, Chaudeau, La Taillade, La Cha
 Domaine d'Enriou, Le Betulle,
 Brighton Sun Club, Southleigh Manor and Camping de Santenay) and the destinations Ho (Esbjerg),
 Rome, Grand Bois (from Borne) and Berlin:
-`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,santenay,ho,roma,grandboisborne,berlijn,berlijnborne`); **`holidays-complete.svg`** is
+`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,santenay,ho,roma,grandboisborne,berlijn,berlijnborne,oldeouwer`); **`holidays-complete.svg`** is
 the same print map with every destination (`--print-svg-complete`). The page
 itself (`holidays.html`) always has every destination. The page links to all three under
 **Weergave → Downloaden**, and they are published at
@@ -376,6 +376,16 @@ the A35/A36 interchange at Mulhouse and the A36 (La Comtoise) past Belfort,
 Besançon and Dole to Beaune, then the A6 and A46 like Grand Bois from Vught.
 Its alternative is the A35 through Alsace (over Trier, Saarbrücken and
 Strasbourg).
+Olde Ouwer (`oldeouwer`, Lytse Polder 5 in Friesland) is one destination with
+two starts: an entry's `also` lists further starts (each with its own `via`
+and `alternatives`) that share its key and toggle, and whose main routes count
+as main routes too. From Vught it takes the A27 over the Stichtse Brug to
+Knooppunt Almere and the A6 through Flevoland (Ketelbrug) and past Lemmer to
+Knooppunt Joure, the A7 to Joure and local roads; from Borne the A35 to
+Wierden, the N35 past Nijverdal and Raalte to Zwolle, the A28 to Knooppunt
+Lankhorst, the A32 to Heerenveen and local roads (the N924) - or, as the
+alternative, the A1 to Beekbergen, the A50 to Kampen and the N50 over the
+Ramspol to Knooppunt Emmeloord on the A6.
 Their bridges, tunnels and fuel stations come from the local OpenStreetMap
 extracts along the real route (OSRM): a fuel station only where an
 `amenity=fuel` belongs to a motorway services area, never a rest area without
@@ -389,7 +399,7 @@ Rivers, River Junctions, Points of Interest, City Labels and Border Nodes:
 the French roads have `voconce`, `alpedhuez` or both, and so on for
 `grandbois`, `petitebrenne`, `rastignac`, `couderc`, `eglantiere`, `lectoure`,
 `chaudeau`, `taillade`, `chamarade`, `enriou`, `betulle`, `brighton`, `southleigh`, `santenay`, `ho`, `roma`, `grandboisborne`,
-`berlijn` and `berlijnborne`. `--skip-destination
+`berlijn`, `berlijnborne` and `oldeouwer`. `--skip-destination
 voconce,alpedhuez` builds the map without them: it works on a copy of the
 workbook without the rows whose column lists only skipped keys, and without
 what depends on them (junctions no remaining segment reaches, Points on a
@@ -765,12 +775,28 @@ The workbook's **NaturalRegions** tab draws the nature areas (Veluwe, Ardennen
 Pfälzerwald, Vogezen, Elzas, Zwarte Woud, Schwäbische Alb, Jura, Morvan,
 Centraal Massief, Landes de Gascogne, Camargue, Dolomieten, Lüneburger Heide,
 South Downs) as green shapes with a mountain icon and their name, and lakes
-(`Soort` = `water`: the IJsselmeer) in the sea's colour. One row per corner of
+(`Soort` = `water`: the IJsselmeer, Lac Léman, Bodensee, Lago di Garda, Lago
+Maggiore, Lago di Como, Lago di Lugano, Vierwaldstättersee, Zürichsee,
+Chiemsee - their shores from OpenStreetMap, simplified to about 2 km) in the
+sea's colour. A lake of hidden points only, at most `RIGID_LAKE_MAX` across,
+keeps its real shape (`local_map_scale`): its centre moves with the roads
+around it like any hidden point, its outline is the real one at the map's local
+scale; corner by corner, each tied to a different road, it would crumple. The
+IJsselmeer is bigger and follows the roads corner by corner. One row per corner of
 the outline, in order round the area (`Volgorde`): a corner is either a
 junction (`Junction name`), so the outline moves with the schematic map, or a
-hidden point between two junctions (`Latitude`/`Longitude`, no junction name),
-placed among the junctions around it the way a city is (`city_schematic_pos`).
-The outline is drawn with its corners slightly rounded (`rounded_polygon_path`).
+hidden point between two junctions (`Latitude`/`Longitude`, no junction name).
+A hidden point moves along with its `ANCHOR_ROADS` (4) nearest roads
+(`road_anchor`/`anchored_point`): beside each road it keeps its share of the
+road and its real offset from it, scaled like the road was (drawn length /
+real length) and, when it lies close to the road, turned like the road was
+turned by the layout, so it stays on its own side of it; a road further away
+than `ANCHOR_TURN_FADE` doesn't turn it (its angle would swing a far point
+round). The four results are blended by 1 / distance², so a point far from
+every road (the Camargue's coast, the South Downs) is no longer flung off by
+one road's angle. The outline is drawn with its corners slightly rounded
+(`rounded_polygon_path`) and clipped to the land (a mask made from the land
+raster), so an area never runs into the sea.
 An area without `Volgorde` is drawn the old way, as a soft blob round its
 junctions (`inflate_blob_points`/`smooth_closed_path`).
 
@@ -852,7 +878,10 @@ version it grows with the drawing: `LEGEND_CANVAS_WIDTH` of its width (at most
 `LEGEND_MAX_HEIGHT` of its height), in the corner with the fewest roads.
 
 A destination (the end of every route in `MAP_DESTINATIONS`) is drawn as a
-circle inside a square (`destination_symbol_svg`).
+circle inside a square (`destination_symbol_svg`). Labels keep clear of the
+whole square (`destination_symbol_half`), and every junction's symbol is
+registered with the label placer before any name is placed, so no name lands
+on a symbol whose own name comes later.
 
 The colours of what is not a road - land, sea, rivers, borders, ridges, nature
 areas, the coast (`NON_ROAD_COLOURS`) - are never used for a road: `road_palette`
