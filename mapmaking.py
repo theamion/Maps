@@ -800,12 +800,22 @@ def dest_keys_of(value):
     return {k.strip() for k in str(value or '').split(',') if k.strip()}
 
 
-def zoom_wrap(svg, level, extra=''):
+def zoom_wrap(svg, level, extra='', gate=None):
     """svg in a group that only shows from zoom stage `level` on (see
     ROAD_ZOOM_LEVELS), or zoomed out too while a destination named in
-    `extra` (ov-<key> classes) is switched on."""
+    `extra` (ov-<key> classes) is switched on. With `gate` (destination
+    keys): only there at all while one of those destinations is on."""
     cls = ' '.join(c for c in ((f'zl{level}' if level else ''), extra) if c)
-    return f'<g class="{cls}">{svg}</g>' if cls and svg else svg
+    return gate_wrap(f'<g class="{cls}">{svg}</g>' if cls and svg else svg, gate)
+
+
+def gate_wrap(svg, keys):
+    """svg that only exists for some destinations ("Alleen voor
+    bestemming"): hidden at every zoom stage unless one of `keys` is
+    switched on (the page's .dx / .dx-<key> rules; on paper it shows)."""
+    if not keys or not svg:
+        return svg
+    return f'<g class="dx {" ".join(f"dx-{k}" for k in sorted(keys))}">{svg}</g>'
 
 
 def segment_hierarchy(seg, roads):
@@ -3314,10 +3324,116 @@ def load_natural_regions(wb, geo_pos=None, pos=None, centre_lat=None, centre_lon
                 and extent <= RIGID_LAKE_MAX):
             cx, cy = sum(g[1] for g in geo) / len(geo), sum(g[2] for g in geo) / len(geo)
             k = local_map_scale(cx, cy, geo_pos, pos)
-            r['rigid'] = dict(centre=(city_schematic_pos(cx, cy, geo_pos, pos),
+            # long straight shores cut into short pieces, each kept on its
+            # own side of the roads (the Bodensee's north shore under the
+            # B31n is one 25 km side between two corners)
+            geo = sorted(geo)
+            dense = []
+            for i, (_o, gx, gy) in enumerate(geo):
+                nx, ny = geo[(i + 1) % len(geo)][1:]
+                steps = max(1, math.ceil(math.hypot(nx - gx, ny - gy) / 0.1))
+                dense += [(len(dense) + s, gx + (nx - gx) * s / steps, gy + (ny - gy) * s / steps) for s in range(steps)]
+            geo = dense
+            r['rigid'] = dict(name=r['name'], centre=(city_schematic_pos(cx, cy, geo_pos, pos),
                                       road_anchor(cx, cy, geo_pos, segments or [], edge_geo)),
-                              offsets=[(k * (gx - cx), k * (gy - cy)) for _o, gx, gy in sorted(geo)])
+                              offsets=[(k * (gx - cx), k * (gy - cy)) for _o, gx, gy in sorted(geo)],
+                              # for keeping each shore on its own side of the roads
+                              # along it, and placing river nodes in the lake
+                              geo_centre=(cx, cy), scale=k, geo=[(gx, gy) for _o, gx, gy in sorted(geo)],
+                              anchors=[road_anchor(gx, gy, geo_pos, segments or [], edge_geo)
+                                       for _o, gx, gy in sorted(geo)])
     return regions
+
+
+LAKE_SHORE_ROAD = 0.6      # map units: a road this close to a lake's real shore keeps that shore on its side
+LAKE_ROAD_GAP = 0.05       # map units: how far such a shore stays off the road as drawn
+
+
+def nearest_on_polyline(poly, p):
+    """(point, unit direction, distance) of the spot on poly nearest to p."""
+    best = None
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:]):
+        vx, vy = x2 - x1, y2 - y1
+        L2 = vx * vx + vy * vy
+        if L2 < 1e-12:
+            continue
+        u = max(0.0, min(1.0, ((p[0] - x1) * vx + (p[1] - y1) * vy) / L2))
+        q = (x1 + u * vx, y1 + u * vy)
+        d = math.hypot(p[0] - q[0], p[1] - q[1])
+        if best is None or d < best[2]:
+            L = math.sqrt(L2)
+            best = (q, (vx / L, vy / L), d)
+    return best
+
+
+def place_rigid_lake(rigid, polylines):
+    """A rigid lake on the schematic map: its real outline at the map's
+    local scale round its anchored centre, then every shore point that a
+    road along it (really within LAKE_SHORE_ROAD) leaves on the wrong side
+    - the B31n Stockach-Friedrichshafen drawn straight across the
+    Überlinger See - pushed back to its own side. Returns (corners,
+    to_map): to_map places any real point in the lake (a river's way
+    through it) the same way, following the shore's pushes."""
+    city_like, anchor = rigid['centre']
+    c = (anchored_point(anchor, polylines) if anchor else None) or city_like
+    corners = [(c[0] + dx, c[1] + dy) for dx, dy in rigid['offsets']]
+    k = rigid.get('scale', 1.0)
+    base = list(corners)
+
+    def enforce(corners):
+        """each shore point on the wrong side of a road along it (or right
+        on it) put just across on its own side"""
+        for i, anchors in enumerate(rigid.get('anchors') or []):
+            for eid, _t, (ox, oy), dist, geo_ang, length in anchors or []:
+                poly = polylines.get(eid)
+                if dist > LAKE_SHORE_ROAD or not poly or len(poly) < 2:
+                    continue
+                # the real side: the shore point's offset across the road's real course
+                real_side = math.cos(geo_ang) * oy - math.sin(geo_ang) * ox
+                if abs(real_side) < 1e-9:
+                    continue
+                q, (tx, ty), _d = nearest_on_polyline(poly, corners[i])
+                side = tx * (corners[i][1] - q[1]) - ty * (corners[i][0] - q[0])
+                if side * real_side > 0 and abs(side) >= LAKE_ROAD_GAP:
+                    continue
+                s = 1.0 if real_side > 0 else -1.0
+                corners[i] = (q[0] - ty * s * LAKE_ROAD_GAP, q[1] + tx * s * LAKE_ROAD_GAP)
+    n = len(corners)
+    for _pass in range(3):
+        enforce(corners)
+        # the pushes spread along the shore, so it bends instead of spiking
+        push = [(a[0] - b[0], a[1] - b[1]) for a, b in zip(corners, base)]
+        w = 3
+        smooth = []
+        for i in range(n):
+            near = [push[(i + d) % n] for d in range(-w, w + 1)]
+            avg = (sum(p[0] for p in near) / len(near), sum(p[1] for p in near) / len(near))
+            # never less than the point's own push
+            smooth.append(avg if math.hypot(*avg) >= math.hypot(*push[i]) else push[i])
+        corners = [(b[0] + p[0], b[1] + p[1]) for b, p in zip(base, smooth)]
+    enforce(corners)
+    if os.environ.get('LAKE_DEBUG'):
+        mv = sorted(math.dist(a, b) for a, b in zip(corners, base))
+        print(f"lake {rigid.get('name')}: {sum(1 for m in mv if m > 1e-6)}/{len(mv)} pushed, max {mv[-1]:.2f}, k {k:.2f}", file=sys.stderr)
+    base = [(c[0] + dx, c[1] + dy) for dx, dy in rigid['offsets']]
+    push = [(a[0] - b[0], a[1] - b[1]) for a, b in zip(corners, base)]
+    gc, geo = rigid.get('geo_centre'), rigid.get('geo') or []
+
+    def to_map(gx, gy):
+        x, y = c[0] + k * (gx - gc[0]), c[1] + k * (gy - gc[1])
+        w = [1.0 / (math.dist((gx, gy), g) ** 2 + 1e-3) for g in geo]
+        sw = sum(w) or 1.0
+        return (x + sum(wi * p[0] for wi, p in zip(w, push)) / sw,
+                y + sum(wi * p[1] for wi, p in zip(w, push)) / sw)
+    return corners, (to_map if gc else None)
+
+
+def point_in_polygon(p, poly):
+    inside = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > p[1]) != (y2 > p[1]) and p[0] < x1 + (p[1] - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    return inside
 
 
 def local_map_scale(gx, gy, geo_pos, pos, k=6):
@@ -3442,9 +3558,8 @@ def region_blobs_svg(regions, junctions, pos, X, Y, polylines=None):
         if region.get('ordered'):
             corners = []
             if region.get('rigid'):
-                city_like, anchor = region['rigid']['centre']
-                c = (anchored_point(anchor, polylines or {}) if anchor else None) or city_like
-                corners = [(X(c[0] + dx), Y(c[1] + dy)) for dx, dy in region['rigid']['offsets']]
+                placed, region['to_map'] = place_rigid_lake(region['rigid'], polylines or {})
+                corners = [(X(x), Y(y)) for x, y in placed]
             for _o, kind, v in ([] if region.get('rigid') else region['corners']):
                 if kind == 'P':
                     city_like, anchor = v
@@ -3805,8 +3920,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                      if ni.get('type') == 'Crossing' and ni.get('junction')}
     junctions = {jid: (dict(j, jtype='BorderCrossing') if jid in crossing_jids and j['jtype'] != 'BorderCrossing' else j)
                  for jid, j in junctions.items()}
-    xs = [p[0] for p in pos.values()] + [p[0] for p in border_node_pos.values() if p]
-    ys = [p[1] for p in pos.values()] + [p[1] for p in border_node_pos.values() if p]
+    # the canvas round what is drawn; with destinations left out (the
+    # standard print) round the junctions that are left, not the borders
+    # and coasts that run on beyond them
+    edge_nodes = [] if SKIPPED_DESTINATIONS else [p for p in border_node_pos.values() if p]
+    xs = [p[0] for p in pos.values()] + [p[0] for p in edge_nodes]
+    ys = [p[1] for p in pos.values()] + [p[1] for p in edge_nodes]
     margin = 2.5
     minx, miny = min(xs)-margin, min(ys)-margin
     maxx, maxy = max(xs)+margin, max(ys)+margin
@@ -3849,6 +3968,19 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     overview_labels = assign_overview_labels([sg for sg in segments if seg_ov[sg['edge_id']]],
                                              seg_ov, polylines, X, Y)
     point_edge = {p['id']: p['edge_id'] for p in points}
+    # what only exists for some destinations: a flagged segment (and all on
+    # it), a flagged junction or one whose roads are all flagged
+    seg_gate = {sg['edge_id']: frozenset(sg.get('dest') or ()) or None for sg in segments}
+    junction_segs = defaultdict(list)
+    for sg in segments:
+        junction_segs[sg['from']].append(sg['edge_id'])
+        junction_segs[sg['to']].append(sg['edge_id'])
+    junction_gate = {}
+    for jid, j in junctions.items():
+        own = frozenset(dest_keys_of(j.get('dest_only')))
+        es = junction_segs.get(jid, [])
+        junction_gate[jid] = own or (frozenset().union(*(seg_gate[e] for e in es))
+                                     if es and all(seg_gate[e] for e in es) else None)
 
     def chain_visibility(chain_segs):
         """(from, to) -> (zoom stage, destination keys) for each stretch of a
@@ -3864,14 +3996,17 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         def node_vis(n):
             e = point_edge.get(n)
             if e in seg_zoom:
-                return seg_zoom[e], seg_ov[e]
+                return seg_zoom[e], seg_ov[e], seg_gate.get(e)
             if n in junction_zoom:
-                return junction_zoom[n], junction_ov[n]
+                return junction_zoom[n], junction_ov[n], junction_gate.get(n)
             return None
 
         def merge(vs):
             vs = [v for v in vs if v]
-            return (min(v[0] for v in vs), set().union(*(v[1] for v in vs))) if vs else None
+            if not vs:
+                return None
+            gate = None if any(not v[2] for v in vs) else frozenset().union(*(v[2] for v in vs))
+            return min(v[0] for v in vs), set().union(*(v[1] for v in vs)), gate
         adj = defaultdict(set)          # (river, node) -> neighbours along that river
         rivers_at = defaultdict(set)    # node -> rivers through it
         for sg in chain_segs:
@@ -3928,12 +4063,12 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         return out
 
     def vis_wrap(svg, vis):
-        return zoom_wrap(svg, vis[0], ov_cls(vis[1])) if vis else svg
+        return zoom_wrap(svg, vis[0], ov_cls(vis[1]), vis[2]) if vis else svg
 
     # the page opens on the part of the map that isn't only there for some
     # destinations (no "Alleen voor bestemming"): the far-away ones are off
     # by default and would otherwise shrink the view
-    core = [(X(pos[j][0]), Y(pos[j][1])) for j, jn in junctions.items() if j in pos and not jn.get('dest_only')]
+    core = [(X(pos[j][0]), Y(pos[j][1])) for j in junctions if j in pos and not junction_gate.get(j)]
     focus = ''
     if core:
         fx0, fx1 = min(p[0] for p in core), max(p[0] for p in core)
@@ -3941,6 +4076,21 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         mx, my = 0.06 * (fx1 - fx0) + 60, 0.06 * (fy1 - fy0) + 60
         focus = (f' data-focus="{max(0, fx0 - mx):.0f} {max(0, fy0 - my):.0f} '
                  f'{min(width, fx1 + mx):.0f} {min(height, fy1 + my):.0f}"')
+    # per destination the box round the junctions only it shows: the page
+    # fits its canvas to the core plus the destinations switched on
+    dest_box = {}
+    for jid, g in junction_gate.items():
+        if not g or jid not in pos:
+            continue
+        sx, sy = X(pos[jid][0]), Y(pos[jid][1])
+        for k in g:
+            b = dest_box.setdefault(k, [sx, sy, sx, sy])
+            dest_box[k] = [min(b[0], sx), min(b[1], sy), max(b[2], sx), max(b[3], sy)]
+    if dest_box:
+        pad = 120  # room for the junction names
+        focus += (' data-dest-junctions="' + html_lib.escape(json.dumps(
+            {k: [round(max(0, b[0] - pad)), round(max(0, b[1] - pad)), round(min(width, b[2] + pad)),
+                 round(min(height, b[3] + pad))] for k, b in dest_box.items()})) + '"')
     parts = [f'<svg width="{width:.0f}" height="{height:.0f}" viewBox="0 0 {width:.0f} {height:.0f}"{focus} '
              f'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" font-family="Arial, sans-serif">',
              f'<rect x="0" y="0" width="{width:.0f}" height="{height:.0f}" fill="{LAND_TINTS[0]}"/>']
@@ -4013,6 +4163,15 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             poly = polylines.get(p['edge_id'])
             if p['id'] in river_pos and poly:
                 river_pos[p['id']] = point_at_fraction_on_polyline(poly, shown_frac.get(p['id'], p['pos_on_edge']))[0]
+        # a river's way through a lake (the Rhein into the Bodensee at its
+        # mouth and out of it at Stein am Rhein) placed with the lake, so
+        # it flows into the lake as drawn, not past it
+        lake_of = {r['name']: r.get('to_map') for r in regions or []}
+        lake_nodes = set()
+        for n, (lake, gx, gy) in (river_data.get('lake') or {}).items():
+            if lake_of.get(lake):
+                river_pos[n] = lake_of[lake](gx, gy)
+                lake_nodes.add(n)
         # each bridge's road tangent there, and the side of its road the
         # first river stretch routed to it lies on: the other stretch at
         # that bridge must lie on the other side, or the river wouldn't
@@ -4092,7 +4251,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                     k += sum(1 for line in ridge_lines if segments_intersect(p, q, line[0], line[1]))
             return k
         def loose_end(n):
-            return len(by_node[n]) == 1 and n not in bridge_tangent and n not in junctions
+            return len(by_node[n]) == 1 and n not in bridge_tangent and n not in junctions and n not in lake_nodes
         def mirror_loose_ends():
             for node, idx in by_node.items():
                 t = bridge_tangent.get(node)
@@ -4181,7 +4340,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             return True
         moved = []
         for n in sorted(by_node):
-            if n in bridge_tangent or n in junctions or n not in river_pos:
+            if n in bridge_tangent or n in junctions or n not in river_pos or n in lake_nodes:
                 continue
             p0 = river_pos[n]
             if not free_node_crossings(p0, n):
@@ -4577,7 +4736,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         info = border_data.get('info', {})
         dest = info.get(seg['from'], {}).get('dest', set()) | info.get(seg['to'], {}).get('dest', set())
         if dest:
-            path = zoom_wrap(path, 1, ov_cls(dest))
+            path = zoom_wrap(path, 1, ov_cls(dest), dest)
         # a border along a river is drawn over it, or the river hides it
         (river_border_svg_paths if id(seg) in river_borders else border_svg_paths).append(path)
 
@@ -4763,7 +4922,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             return svg
         level = min((seg_zoom[e] for e in edges), default=1)
         keys = set(c.get('dest', set())).union(*(seg_ov[e] for e in edges))
-        return zoom_wrap(svg, level, ov_cls(keys))
+        gate = c.get('dest') or frozenset().union(*(seg_dest[e] for e in edges))
+        return zoom_wrap(svg, level, ov_cls(keys), gate)
 
     ref_city_svg = []
     # sea names: italic, blue, in the open water (where the label placer finds room)
@@ -4787,7 +4947,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         svg = (f'<text x="{box[0]:.1f}" y="{box[1] + f * BASELINE:.1f}" font-size="{f}" font-style="italic" '
                f'letter-spacing="2" fill="{SEA_LABEL_COLOUR}" stroke="#FAFAF7" stroke-width="{f * 0.2:.2f}" '
                f'stroke-linejoin="round" paint-order="stroke">{html_lib.escape(sea["name"], quote=False)}</text>')
-        ref_city_svg.append(zoom_wrap(svg, 1, ov_cls(sea['dest'])) if sea['dest'] else svg)
+        ref_city_svg.append(zoom_wrap(svg, 1, ov_cls(sea['dest']), sea['dest']) if sea['dest'] else svg)
     for c in cities or []:
         cx, cy = X(c['pos'][0]), Y(c['pos'][1])
         r_dot, gap = REF_CITY_DOT_R, 2.5
@@ -4883,7 +5043,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                             f'{html_lib.escape(name, quote=False)}</text>')
                 binfo = border_data.get('info', {})
                 dest = binfo.get(seg_b['from'], {}).get('dest', set()) | binfo.get(seg_b['to'], {}).get('dest', set())
-                border_name_svg.append(zoom_wrap(svg, 1, ov_cls(dest)) if dest else svg)
+                border_name_svg.append(zoom_wrap(svg, 1, ov_cls(dest), dest) if dest else svg)
                 placed += 1
                 break
 
@@ -4998,7 +5158,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         # a POI shows exactly when its segment does
         poi_star_svg.append(zoom_wrap(
             f'<g class="poi"><title>{poi_title(poi)}</title>{star_svg(sx, sy, r, "poi-star")}</g>',
-            seg_zoom.get(poi['edge_id'], 0), ov_cls(seg_ov[poi['edge_id']])))
+            seg_zoom.get(poi['edge_id'], 0), ov_cls(seg_ov[poi['edge_id']]),
+            poi.get('dest') or seg_gate.get(poi['edge_id'])))
 
     point_label_svg = []
     point_leader_svg = []
@@ -5062,8 +5223,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             text_svg += map_icons.badge_row_svg(badge_entries, box[0], box[1] + name_h)
         if p.get('edge_id') in seg_zoom:
             oc = ov_cls(seg_ov[p['edge_id']])
-            leader_svg = zoom_wrap(leader_svg, seg_zoom[p['edge_id']], oc)
-            text_svg = zoom_wrap(text_svg, seg_zoom[p['edge_id']], oc)
+            leader_svg = zoom_wrap(leader_svg, seg_zoom[p['edge_id']], oc, seg_gate.get(p['edge_id']))
+            text_svg = zoom_wrap(text_svg, seg_zoom[p['edge_id']], oc, seg_gate.get(p['edge_id']))
         point_leader_svg.append(leader_svg)
         point_label_svg.append(text_svg)
 
@@ -5132,7 +5293,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                            f'stroke-linejoin="round" opacity="{layer_opacity:.3f}"/>' for i in range(n))
             cls = ' '.join(['glow'] + [f'gl-{k}' for k in sorted(keys)] + (['glow-print'] if keys & default_keys else []))
             parts.append(zoom_wrap(f'<g class="{cls}">{glow}</g>', seg_zoom[seg['edge_id']],
-                                   ov_cls(seg_ov[seg['edge_id']])))
+                                   ov_cls(seg_ov[seg['edge_id']]), seg_gate.get(seg['edge_id'])))
 
     # 4-7. roads, local -> connector -> secondary -> primary (so primary
     # draws on top), each with a white casing underneath for separation
@@ -5251,8 +5412,9 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                              f'font-size="7" fill="#1A6B3C" font-weight="bold">{seg["edge_id"]}</text>')
             # everything of this segment shows from its zoom stage on
             oc = ov_cls(seg_ov[seg['edge_id']])
-            parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), zl, oc)]
-            dist_tags[n_tags:] = [zoom_wrap(''.join(dist_tags[n_tags:]), zl, oc)]
+            gate = seg_gate.get(seg['edge_id'])
+            parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), zl, oc, gate)]
+            dist_tags[n_tags:] = [zoom_wrap(''.join(dist_tags[n_tags:]), zl, oc, gate)]
 
     # road-number labels, on top of the road lines themselves
     parts.extend(road_label_svg)
@@ -5276,7 +5438,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                          f'stroke="#999" stroke-width="0.6" stroke-dasharray="2,2"/>')
         tf = f' transform="rotate({rot[0]} {rot[1]:.1f} {rot[2]:.1f})"' if rot else ''
         parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}"{tf} font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
-        parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 1), ov_cls(junction_ov[jid]))]
+        parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 1), ov_cls(junction_ov[jid]),
+                                     junction_gate.get(jid))]
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'BorderCrossing':
@@ -5296,7 +5459,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                          f'stroke="#999" stroke-width="0.6" stroke-dasharray="2,2"/>')
         tf = f' transform="rotate({rot[0]} {rot[1]:.1f} {rot[2]:.1f})"' if rot else ''
         parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}"{tf} font-size="{JUNCTION_LABEL_FONT}" fill="#2C2C2A">{j["name"]}</text>')
-        parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 1), ov_cls(junction_ov[jid]))]
+        parts[n_parts:] = [zoom_wrap(''.join(parts[n_parts:]), junction_zoom.get(jid, 1), ov_cls(junction_ov[jid]),
+                                     junction_gate.get(jid))]
 
     # a border crossing on a river (the border meets or follows the river,
     # no road bridge or tunnel of its own): the same split circle, light
@@ -5324,14 +5488,16 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                                           for i in (1, 3, 5)))
             svg_c = junction_circle_svg(X(a[0]), Y(a[1]), 'BorderCrossing', 'Medium', tuple(cols[:2]))
             zl = min(seg_zoom.get(eid, 2) for eid in on)
-            parts.append(zoom_wrap(svg_c, zl, ov_cls(set().union(*(seg_ov[eid] for eid in on)))))
+            gate = (frozenset().union(*(seg_gate[eid] for eid in on))
+                    if all(seg_gate.get(eid) for eid in on) else None)
+            parts.append(zoom_wrap(svg_c, zl, ov_cls(set().union(*(seg_ov[eid] for eid in on))), gate))
             continue
         if (not a or not info.get('river') or info.get('junction')
                 or info['type'] not in ('Crossing', 'RiverIntersection')):
             continue
         svg_c = junction_circle_svg(X(a[0]), Y(a[1]), 'BorderCrossing', 'Medium',
                                     (RIVER_BORDER_LIGHT, RIVER_BORDER_DARK))
-        parts.append(zoom_wrap(svg_c, 1, ov_cls(info['dest'])) if info.get('dest') else svg_c)
+        parts.append(zoom_wrap(svg_c, 1, ov_cls(info['dest']), info['dest']) if info.get('dest') else svg_c)
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'Tripoint':
@@ -5425,6 +5591,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
     # snap bridge-point positions from the already-built road polylines
     river_pos = {}
     river_geo = {}
+    river_lake = {}
     river_segs = []
     if 'River Junctions' in wb.sheetnames and 'River Segments' in wb.sheetnames:
         wsrj = wb['River Junctions']
@@ -5446,6 +5613,23 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
                 # A27, not next to the A16)
                 river_pos[rid] = city_schematic_pos(x, y, geo_pos, pos)
         river_junction_ids = set(river_pos)  # before point positions are merged in below
+        # river junctions in (or on the shore of) a lake kept in its real
+        # shape: kept as anchors (not folded away as waypoints) and placed
+        # with the lake when drawn - otherwise the Rhein runs from Oberriet
+        # straight to the Aare, past the Bodensee
+        lake_polys = {}
+        for r in regions:
+            lake_geo = (r.get('rigid') or {}).get('geo')
+            if not lake_geo:
+                continue
+            lake_polys[r['name']] = lake_geo
+            for rid, (lat, lon) in rj_latlon.items():
+                p = ((lon - centre_lon) * cos_lat * UNIT_PER_DEGREE, (centre_lat - lat) * UNIT_PER_DEGREE)
+                if point_in_polygon(p, lake_geo) or min(
+                        nearest_on_polyline([a, b], p)[2] for a, b in zip(lake_geo, lake_geo[1:] + lake_geo[:1])) < 0.05:
+                    river_lake[rid] = (r['name'], p[0], p[1])
+                    if rj_type.get(rid) == 'waypoint':
+                        rj_type[rid] = 'lake'
         polylines_tmp = build_road_polylines(junctions, segments, pos, roads)
         pts_by_edge = defaultdict(list)
         for p in points:
@@ -5495,6 +5679,59 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
         if bad_rows:
             raise SystemExit("River Segments references point(s) that aren't river bridges "
                               "or River Junctions:\n" + "\n".join(bad_rows))
+        # a river through a lake flows into it like into the sea and out of
+        # it like from a source (the Rhein into the Bodensee at Fußach, out
+        # at Stein am Rhein): no line across the water - a stretch between
+        # two of the lake's nodes is left out, and a node out in the lake
+        # whose stretch leaves it is put where that stretch meets the shore
+        def geo_of_river_node(n):
+            if n in rj_latlon:
+                lat, lon = rj_latlon[n]
+            elif n in point_by_id and point_by_id[n].get('lat') is not None:
+                lat, lon = point_by_id[n]['lat'], point_by_id[n]['lon']
+            else:
+                return None
+            return ((lon - centre_lon) * cos_lat * UNIT_PER_DEGREE, (centre_lat - lat) * UNIT_PER_DEGREE)
+        def shore_point(lake, p, q):
+            """where the river from p (on the water) to q leaves the lake: the
+            shore nearest to p if p lies right by it, else the shore nearest to q (the Adda in at the Lago di Como's north tip,
+            not where a straight line from the middle of the lake crosses
+            its eastern shore)"""
+            poly = lake_polys[lake]
+            near = lambda t: min((nearest_on_polyline([a, b], t) for a, b in zip(poly, poly[1:] + poly[:1])),
+                                 key=lambda r: r[2])
+            # a node already at the shore (the Rhein's mouth at Fußach) stays there
+            here = near(p)
+            return here[0] if here[2] < 0.08 else near(q)[0]
+        kept = []
+        for fid, tid, river in raw_river_segs:
+            if fid in river_lake and tid in river_lake and river_lake[fid][0] == river_lake[tid][0]:
+                continue
+            ends = [fid, tid]
+            for i, (inner, outer) in enumerate(((fid, tid), (tid, fid))):
+                if inner not in river_lake:
+                    continue
+                lake, gx, gy = river_lake[inner]
+                q = geo_of_river_node(outer)
+                if not point_in_polygon((gx, gy), lake_polys[lake]) or q is None:
+                    continue
+                sp = shore_point(lake, (gx, gy), q)
+                if sp is None:
+                    continue
+                # a node of its own on the shore for each stretch that
+                # leaves the lake (the Adda in and out of the Lago di Como
+                # through one point out on the water)
+                shore_id = f'{inner}~{outer}'
+                river_lake[shore_id] = (lake, sp[0], sp[1])
+                rj_type[shore_id] = 'lake'
+                if inner in rj_latlon:
+                    rj_latlon[shore_id] = rj_latlon[inner]
+                ends[i] = shore_id
+            kept.append((ends[0], ends[1], river))
+        raw_river_segs = kept
+        if river_lake:
+            print("rivers through lakes: " + ", ".join(f"{n} ({v[0]})" for n, v in sorted(river_lake.items())),
+                  file=sys.stderr)
         # a river is drawn from anchor to anchor - its bridges, confluences,
         # splits, source, mouth, border crossings - never through its
         # waypoints: between two bridges that follow each other along the
@@ -5660,7 +5897,7 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
     progress('tekenen')
     svg, road_colours, width, height, segments_geo, label_stats = render_map(
         junctions, segments, pos, roads, points, border_data or {}, border_node_pos,
-        river_data={'segments': river_segs, 'pos': river_pos, 'geo': river_geo} if river_segs else None,
+        river_data={'segments': river_segs, 'pos': river_pos, 'geo': river_geo, 'lake': river_lake} if river_segs else None,
         ridge_data={'segments': ridge_segs, 'pos': ridge_pos} if ridge_segs else None,
         ambiguous_crossings=ambiguous, tube_style_hierarchies=tube_style_hierarchies, pois=pois,
         regions=regions, tube_angles=tube_angles, cities=cities, terrain=terrain, destinations=destinations,
@@ -5827,7 +6064,10 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
     dest_css = '\n'.join(
         f'  #stage.on-{d["key"]} .ov-{d["key"]} {{ display:block !important; }}\n'
         f'  #stage.on-{d["key"]}:not(.z1) .overview-label.ol-{d["key"]} {{ display:block; }}\n'
-        f'  #stage.on-{d["key"]} .glow.gl-{d["key"]} {{ display:block; }}' for d in dests)
+        f'  #stage.on-{d["key"]} .glow.gl-{d["key"]} {{ display:block; }}\n'
+        f'  #stage.on-{d["key"]} .dx.dx-{d["key"]} {{ display:inline; }}' for d in dests)
+    # what only exists for destinations that are off: gone at every zoom stage
+    dest_css = '  #stage .dx { display:none; }\n' + dest_css
     # one toggle per group (DESTINATION_GROUPS): it switches all its destinations
     dest_buttons = ''
     for g in DESTINATION_GROUPS:
@@ -5949,6 +6189,7 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
       const on = !b.classList.contains('active');
       b.dataset.dests.split(' ').forEach(k => stage.classList.toggle('on-' + k, on));
       b.classList.toggle('active', on);
+      fitView();
     }};
   }});
   let scale = 1, panX = 0, panY = 0;
@@ -6010,11 +6251,19 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
     const ww = wrap.clientWidth, wh = wrap.clientHeight;
     if (!ww || !wh || !w || !h) return;
     minZoom = Math.min(0.15, Math.min(ww / w, wh / h) * 0.97);
-    // open on the core of the map (data-focus: x0 y0 x1 y1), not on the
-    // destinations that are only there when switched on
+    // the canvas fits the junctions that are visible: the core of the map
+    // (data-focus: x0 y0 x1 y1) plus those of the destinations switched on
+    // (data-dest-junctions: key -> [x0, y0, x1, y1])
     const f = (svg.getAttribute('data-focus') || '').split(' ').map(Number);
-    const [x0, y0, x1, y1] = f.length === 4 && f[2] > f[0] && f[3] > f[1] ? f : [0, 0, w, h];
+    let [x0, y0, x1, y1] = f.length === 4 && f[2] > f[0] && f[3] > f[1] ? f : [0, 0, w, h];
+    const dj = JSON.parse(svg.getAttribute('data-dest-junctions') || '{{}}');
+    for (const k in dj) {{
+      if (!stage.classList.contains('on-' + k)) continue;
+      x0 = Math.min(x0, dj[k][0]); y0 = Math.min(y0, dj[k][1]);
+      x1 = Math.max(x1, dj[k][2]); y1 = Math.max(y1, dj[k][3]);
+    }}
     scale = Math.min(ww / (x1 - x0), wh / (y1 - y0)) * 0.97;
+    minZoom = scale;   // no further out than the visible canvas
     panX = ww / 2 - (x0 + x1) / 2 * scale;
     panY = wh / 2 - (y0 + y1) / 2 * scale;
     userMoved = false;
@@ -8616,6 +8865,10 @@ def main():
     mg.add_argument('--print-skip-destination', action='append', default=[], metavar='KEY[,KEY]',
                     help='like --skip-destination, but only for --print-svg/--print-pdf: the page and '
                          '--print-svg-complete still have these destinations')
+    mg.add_argument('--print-default-groups', action='store_true',
+                    help='--print-svg/--print-pdf show what the page shows when it opens: only the '
+                         'destinations of the DESTINATION_GROUPS that are on by default (the rest as '
+                         'with --print-skip-destination), the canvas fitted to the junctions left')
     mg.add_argument('--print-svg-complete', default=None, metavar='PATH',
                     help='also write the print version with every destination (no --print-skip-destination) '
                          'as an SVG to this path')
@@ -8655,6 +8908,8 @@ def main():
         return keys
     skip = dest_keys(args.skip_destination, '--skip-destination')
     print_skip = dest_keys(args.print_skip_destination, '--print-skip-destination') - skip
+    if args.print_default_groups:
+        print_skip |= {d['key'] for d in MAP_DESTINATIONS if not d['default']} - skip
     if skip:
         SKIPPED_DESTINATIONS.update(skip)
         args.xlsx = workbook_without_destinations(args.xlsx, skip)

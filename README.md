@@ -39,13 +39,9 @@ A git hook in `githooks/pre-commit` runs `mapmaking.py` before every commit on
 printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (4A0
 portrait, 168 × 238 cm, with every bridge, tunnel, fuel-station and
 point-of-interest name and brand logo readable; without the landscape layer).
-These two focus on the Alps and leave out the destinations in France, Italy
-and England (le Voconce, Alpe d'Huez, Grand Bois, La Petite Brenne, Rastignac,
-le Couderc, L'Eglantière, Lac des Trois Vallées, Chaudeau, La Taillade, La Chamarade,
-Domaine d'Enriou, Le Betulle,
-Brighton Sun Club, Southleigh Manor and Camping de Santenay) and the destinations Ho (Esbjerg),
-Rome, Grand Bois (from Borne) and Berlin:
-`--print-skip-destination voconce,alpedhuez,grandbois,petitebrenne,rastignac,couderc,eglantiere,lectoure,chaudeau,taillade,chamarade,enriou,betulle,brighton,southleigh,santenay,ho,roma,grandboisborne,berlijn,berlijnborne,oldeouwer,altenau,cauberg,roche,gent`); **`holidays-complete.svg`** is
+These two show what the page shows when it opens: only the destinations of
+the groups that are on by default (now Gezinsvakantie), with the canvas fitted
+to the junctions that are left (`--print-default-groups`); **`holidays-complete.svg`** is
 the same print map with every destination (`--print-svg-complete`). The page
 itself (`holidays.html`) always has every destination. The page links to all three under
 **Weergave → Downloaden**, and they are published at
@@ -169,7 +165,8 @@ seconds per route tab.
 | `--print-paper` | `A1` | Paper size of the print version: `4A0`, `2A0`, `A0`, `A1`, `A2` or `A3` |
 | `--print-orientation` | `landscape` | `landscape` or `portrait` |
 | `--print-canvas-scale` | `1.41` | How much more spread out the map is in the print version, with text and markers at the same size (see "Print version") |
-| `--print-skip-destination KEY[,KEY]` | none | Like `--skip-destination`, but only for `--print-svg`/`--print-pdf`; the page and `--print-svg-complete` keep these destinations. The pre-commit hook passes the keys of the destinations in France, Italy and England |
+| `--print-skip-destination KEY[,KEY]` | none | Like `--skip-destination`, but only for `--print-svg`/`--print-pdf`; the page and `--print-svg-complete` keep these destinations |
+| `--print-default-groups` | off | `--print-svg`/`--print-pdf` leave out every destination whose `DESTINATION_GROUPS` group is off when the page opens, canvas fitted to the junctions left. The pre-commit hook uses it |
 | `--print-svg-complete PATH` | off | Also write the print version with every destination as an SVG to `PATH` (the hook: `holidays-complete.svg`) |
 | `--skip-destination KEY[,KEY]` | none: the whole map | Leave these `MAP_DESTINATIONS` out of everything (Kaart, print version): their toggle and every road, junction, river, bridge, fuel station and city that only exists for them (see "Destinations only in the full map"). Can be repeated. The pre-commit hook does not use it (the page always has every destination) |
 | **Route tab** | | |
@@ -232,11 +229,11 @@ module loads). Each group is one toggle in Weergave (and in the map's own
 button panel; its tooltip names the destinations), and switches all of its
 destinations at once:
 
-- **Gezinsvakantie** (`GV`, on when the page opens, so also the glow on
+- **Gezinsvakantie** (on when the page opens, so also the glow on
   paper): Berwang, Serfaus, Stubai (Stubaier Gletscher, the Mutterbergalm past
   Neustift), Soete Haert/Port Greve, Bad Bentheim, Wirfttal and Landal Cauberg
   (Valkenburg: the A79 from Kruisdonk to exit Valkenburg).
-- **Gezinsvakantie vroeger** (`VR`): Camping Ötztal (Längenfeld, up the B186
+- **Gezinsvakantie vroeger**: Camping Ötztal (Längenfeld, up the B186
   from Haiming-Ötztal), Haldenmühle (Dietmannsried: the A7 to exit Bad
   Grönenbach, which splits the A7 Memmingen - Füssen), Altenau (Harz: the A44
   from Kreuz Dortmund/Unna, which splits the A1 Lichtendorf - Kamener Kreuz,
@@ -244,11 +241,20 @@ destinations at once:
   Clausthal-Zellerfeld; also from Borne, like Olde Ouwer: the A1, A30 and A2
   to Kreuz Hannover-Ost and the A7 south past Hildesheim to Seesen), Le Betulle, everything in France except le Voconce
   and Alpe d'Huez, Ho (Denmark), Brighton Sun Club and Southleigh Manor.
-- **Miscellaneous** (`MI`): Olde Ouwer, Roma, Berlijn (from Vught and from
+- **Miscellaneous**: Olde Ouwer, Roma, Berlijn (from Vught and from
   Borne), Coffee Ride, La Roche-en-Ardenne, Gent (Korenmarkt: from Borne over
   Antwerpen and the E17, and from Alpe d'Huez over Troyes, Reims and Lille, or
   past Paris; Knooppunt Gent-Centrum splits the E17 before Zwijnaarde), le
   Voconce, Val Gardena and Alpe d'Huez.
+
+A group that is off hides everything that only exists for its destinations
+(their "Alleen voor bestemming" roads, junctions, bridges, fuel stations,
+points of interest, cities, borders and rivers: the same things
+`--skip-destination` drops) at every zoom stage, not only zoomed out
+(`gate_wrap`: `.dx`/`.dx-<key>` groups). The view is fitted to the junctions
+that are visible: the core of the map plus the junctions of the destinations
+switched on (`data-dest-junctions`), refitted at each toggle, and the map
+zooms out no further than that.
 
 Soete Haert/Port Greve has its main route over Hellegatsplein and the N59
 (Grevelingendam) and three alternatives through the Delta Works: the A15 to
@@ -444,10 +450,12 @@ road and now sits between two segments of one road (the Dreieck Neuenburg on
 the A5 without the A36) goes, its two segments joined into one -,
 NaturalRegions rows of a dropped junction). Rows with an empty column are
 always kept. Without the option, the whole map is built. `--print-skip-destination`
-does the same for the print SVG/PDF only; the pre-commit hook uses it to keep
-the destinations in France, Italy, England and the far-away ones (Altenau,
-Landal Cauberg, La Roche-en-Ardenne, ...) out (that map focuses on the Alps) of `holidays-kaart.svg`/`.pdf`, and writes them
-into `holidays-complete.svg` instead.
+does the same for the print SVG/PDF only, and `--print-default-groups` leaves
+out every destination whose group is off when the page opens; the pre-commit
+hook uses the latter for `holidays-kaart.svg`/`.pdf` and writes every
+destination into `holidays-complete.svg`. When destinations are left out, the
+print canvas is fitted to the junctions that are left (not to the borders and
+coasts that run on beyond them).
 
 A switched-on destination's routes have a translucent golden glow behind
 their roads: main routes stronger, alternatives lighter. The print version
@@ -815,6 +823,15 @@ sea's colour. A lake of hidden points only, at most `RIGID_LAKE_MAX` across,
 keeps its real shape (`local_map_scale`): its centre moves with the roads
 around it like any hidden point, its outline is the real one at the map's local
 scale; corner by corner, each tied to a different road, it would crumple. The
+Its long sides are cut into pieces of at most 0.1 map units, and every shore
+point that a road really running along it (within `LAKE_SHORE_ROAD`) leaves
+on the wrong side as drawn is pushed back across that road
+(`place_rigid_lake`): the B31n Stockach - Friedrichshafen, drawn straight,
+no longer runs through the Überlinger See. A river flows into such a lake as
+into the sea and out of it as from a source: its stretches between two of the
+lake's River Junctions are left out, a node out on the water is moved to where
+its stretch meets the shore, and those nodes are placed with the lake (the
+Rhein into the Bodensee at Fußach and out at the Untersee). The
 IJsselmeer is bigger and follows the roads corner by corner. One row per corner of
 the outline, in order round the area (`Volgorde`): a corner is either a
 junction (`Junction name`), so the outline moves with the schematic map, or a
