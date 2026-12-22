@@ -5837,7 +5837,7 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
         tip = f"{g['label']}: " + ', '.join(d['label'] for d in members)
         dest_buttons += (f'\n    <button class="dest-toggle group-toggle{" active" if g["default"] else ""}" '
                          f'data-dests="{" ".join(d["key"] for d in members)}" '
-                         f'title="{html_lib.escape(tip)}">{g["sym"]}</button>')
+                         f'title="{html_lib.escape(tip)}">{html_lib.escape(g["label"])}</button>')
     stage_classes = ' '.join(['pois-on', 'distances-on'] + [f'on-{d["key"]}' for d in dests if d['default']])
 
     html = f'''<!DOCTYPE html>
