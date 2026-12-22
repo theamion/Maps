@@ -4825,7 +4825,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         occupied_label_boxes.extend(rot_boxes)
         colour = road_colours.get(canon, '#888')
         text_colour = shield_text_colour(colour)
-        road_label_svg.append(
+        road_label_svg.append(gate_wrap(
             f'<g class="road-num{" zl2" if seg_zoom.get(eid) == 2 else ""}" '
             f'transform="translate({sx:.1f} {sy:.1f}) rotate({angle:.1f})">'
             # a rounded frame like the distance tags: outlined in the road's
@@ -4836,7 +4836,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             f'fill="{colour}" fill-opacity="0.22" stroke="{colour}" stroke-width="{MAP_ROAD_FONT * 0.12:.2f}"/>'
             f'<text x="0" y="{MAP_ROAD_FONT * 0.36:.1f}" text-anchor="middle" font-size="{MAP_ROAD_FONT}" '
             f'font-weight="700" fill="{text_colour}">{html_lib.escape(canon)}</text>'
-            f'</g>'
+            f'</g>', seg_gate.get(eid))
         )
 
     # point-of-interest stars first, so junction names are placed around them
@@ -5524,13 +5524,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         colour = road_colours.get(canon, '#888')
         rw, rh = f * 1.1 + len(canon) * f * 0.62, f * 1.35
         ol = ' '.join(f'ol-{k}' for k in sorted(keys))
-        parts.append(
+        parts.append(gate_wrap(
             f'<g class="overview-label {ol}" transform="translate({sx:.1f} {sy:.1f})"><g class="ovs">'
             f'<rect x="{-rw/2:.1f}" y="{-rh/2:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="{rh/2:.1f}" fill="#FAFAF7"/>'
             f'<rect x="{-rw/2:.1f}" y="{-rh/2:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="{rh/2:.1f}" '
             f'fill="{colour}" fill-opacity="0.22" stroke="{colour}" stroke-width="{f * 0.12:.2f}"/>'
             f'<text x="0" y="{f * 0.36:.1f}" text-anchor="middle" font-size="{f}" font-weight="700" '
-            f'fill="{shield_text_colour(colour)}">{html_lib.escape(canon)}</text></g></g>')
+            f'fill="{shield_text_colour(colour)}">{html_lib.escape(canon)}</text></g></g>', seg_gate.get(eid)))
 
     # export every segment's real endpoints + final schematic screen
     # polyline, so client-side JS can match a live GPS fix to the nearest

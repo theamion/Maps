@@ -249,7 +249,8 @@ destinations at once:
 
 A group that is off hides everything that only exists for its destinations
 (their "Alleen voor bestemming" roads, junctions, bridges, fuel stations,
-points of interest, cities, borders and rivers: the same things
+points of interest, cities, borders and rivers, and the road numbers on those
+roads, both the regular and the overview labels: the same things
 `--skip-destination` drops) at every zoom stage, not only zoomed out
 (`gate_wrap`: `.dx`/`.dx-<key>` groups). The view is fitted to the junctions
 that are visible: the core of the map plus the junctions of the destinations
