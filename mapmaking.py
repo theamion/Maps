@@ -3346,6 +3346,7 @@ def load_natural_regions(wb, geo_pos=None, pos=None, centre_lat=None, centre_lon
 
 
 LAKE_SHORE_ROAD = 0.6      # map units: a road this close to a lake's real shore keeps that shore on its side
+BORDER_LAKE_REACH = 0.3   # map units (~3 km): a border waypoint this close to a lake's real shore is placed with the lake
 LAKE_ROAD_GAP = 0.05       # map units: how far such a shore stays off the road as drawn
 
 
@@ -4109,6 +4110,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # (clipped to the land: an outline corner a little off the coast never
     # puts a forest in the sea)
     region_blob_fill_svg, region_blob_label_svg = region_blobs_svg(regions or [], junctions, pos, X, Y, polylines)
+    # a border waypoint in a lake kept in its real shape (the CH/IT border
+    # across the Lago Maggiore at Brissago) placed with the lake, so the
+    # border crosses the lake as drawn where it really does
+    lake_to_map = {r['name']: r.get('to_map') for r in regions or []}
+    for bnid, (lake, gx, gy) in (border_data.get('lake') or {}).items():
+        if lake_to_map.get(lake):
+            border_node_pos[bnid] = lake_to_map[lake](gx, gy)
     LAND_MASK_SEQ[0] += 1
     land_mask_id = f'landmask{LAND_MASK_SEQ[0]}'   # unique: the html holds several maps
     land_mask_slot = len(parts)
@@ -5887,10 +5895,20 @@ def _build_map_core(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube
             if border_node_pos.get(bnid) is None and info['lat'] is not None:
                 x = (info['lon'] - centre_lon) * cos_lat * UNIT_PER_DEGREE
                 y = (centre_lat - info['lat']) * UNIT_PER_DEGREE
-                # a coast node keeps its place relative to the roads around it,
+                # a coast node or a waypoint on a border keeps its place relative to the roads around it,
                 # like a city; a tripoint (in the mountains) its own position
                 border_node_pos[bnid] = (city_schematic_pos(x, y, geo_pos, pos)
-                                         if info['type'] == 'Coast' else (x, y))
+                                         if info['type'] in ('Coast', 'Waypoint') else (x, y))
+                # a waypoint in (or on the shore of) a lake kept in its real
+                # shape: placed with the lake when drawn (render_map)
+                if info['type'] == 'Waypoint':
+                    for r in regions:
+                        lake_geo = (r.get('rigid') or {}).get('geo')
+                        if lake_geo and (point_in_polygon((x, y), lake_geo) or min(
+                                nearest_on_polyline([q1, q2], (x, y))[2]
+                                for q1, q2 in zip(lake_geo, lake_geo[1:] + lake_geo[:1])) < BORDER_LAKE_REACH):
+                            border_data.setdefault('lake', {})[bnid] = (r['name'], x, y)
+                            break
 
     ambiguous = []
     destinations = destination_routes(xlsx_path)
