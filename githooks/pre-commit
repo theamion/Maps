@@ -5,7 +5,8 @@
 # destinations in France, Italy and England), holidays-complete.svg (the same print map with
 # every destination) and the route SVGs in ROUTE_SVGS
 # (route-vught-berwang.svg, route-vught-serfaus.svg), and adds them to that commit, so
-# each push to main publishes the current map on GitHub Pages.
+# each push to main publishes the current map on GitHub Pages. It also renders
+# holidays-frame-gezin.png and holidays-frame-complete.png (frame_png.py).
 # Enabled with:  git config core.hooksPath githooks
 # Skip it once with:           git commit --no-verify
 
@@ -48,4 +49,17 @@ if git cat-file -e HEAD:holidays-kaart.svg 2>/dev/null \
     git checkout HEAD -- "$root/holidays-kaart.pdf"
 fi
 
-git add "$root/holidays.html" "$root/holidays-kaart.svg" "$root/holidays-kaart.pdf" "$root/holidays-complete.svg" "$root"/route-*.svg
+# the whole map as a picture for a TV in art mode (Samsung The Frame 65":
+# 3840 x 2160): the print map (Gezinsvakantie) and the complete one; a
+# failure here (no Chrome) leaves the old pictures and doesn't stop the commit
+pngs=""
+for pair in "holidays-kaart.svg:holidays-frame-gezin.png" "holidays-complete.svg:holidays-frame-complete.png"; do
+    svg=${pair%%:*}; png=${pair##*:}
+    if python3 "$root/frame_png.py" "$root/$svg" "$root/$png" >&2; then
+        pngs="$pngs $root/$png"
+    else
+        echo "pre-commit: $png not made (frame_png.py failed)" >&2
+    fi
+done
+
+git add "$root/holidays.html" "$root/holidays-kaart.svg" "$root/holidays-kaart.pdf" "$root/holidays-complete.svg" "$root"/route-*.svg $pngs

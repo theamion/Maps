@@ -6096,7 +6096,10 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
         dest_buttons += (f'\n    <button class="dest-toggle group-toggle{" active" if g["default"] else ""}" '
                          f'data-dests="{" ".join(d["key"] for d in members)}" '
                          f'title="{html_lib.escape(tip)}">{html_lib.escape(g["label"])}</button>')
-    stage_classes = ' '.join(['pois-on', 'distances-on'] + [f'on-{d["key"]}' for d in dests if d['default']])
+    # on opening only PRINT_GLOW_DESTINATIONS glow (as on paper); the first
+    # group toggle ends that, from then on each switched-on destination glows
+    stage_classes = ' '.join(['pois-on', 'distances-on', 'glow-initial']
+                             + [f'on-{d["key"]}' for d in dests if d['default']])
 
     html = f'''<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
@@ -6152,6 +6155,7 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
   #stage:not(.z1) .zl1, #stage:not(.z2) .zl2, #stage:not(.z1) .road-num {{ display:none !important; }}
   .overview-label, .glow {{ display:none; }}
 {dest_css}
+  #stage.glow-initial .glow:not(.glow-print) {{ display:none !important; }}
   .debug-label {{ display:none; }}
   #stage.debug-mode .debug-label {{ display:block; }}
   /* segment/point distances - own zoom-gated toggle, on by default */
@@ -6205,6 +6209,7 @@ def build_map(xlsx_path=DEFAULT_XLSX, title="Holidays Schematic Map", tube_style
   document.querySelectorAll('.dest-toggle').forEach(b => {{
     b.onclick = () => {{
       const on = !b.classList.contains('active');
+      stage.classList.remove('glow-initial');
       b.dataset.dests.split(' ').forEach(k => stage.classList.toggle('on-' + k, on));
       b.classList.toggle('active', on);
       fitView();
@@ -6631,7 +6636,7 @@ MAP_DESTINATIONS = [
 ]
 
 # the destinations in groups, one toggle per group in Weergave (`default`: on
-# when the page opens; on paper only PRINT_GLOW_DESTINATIONS glow); every
+# when the page opens; at first, and on paper, only PRINT_GLOW_DESTINATIONS glow); every
 # destination is in exactly one group
 DESTINATION_GROUPS = [
     dict(key='gezin', label='Gezinsvakantie', sym='GV', default=True,
@@ -6667,6 +6672,7 @@ def _assign_destination_groups():
 _assign_destination_groups()
 SKIPPED_DESTINATIONS = set()   # --skip-destination: keys left out of the build
 # the destinations whose routes (main and alternatives) glow on the print map
+# and when the html opens
 PRINT_GLOW_DESTINATIONS = {'berwang'}
 CORRIDOR_GLOW_COLOUR = "#FFC83D"
 CORRIDOR_GLOW_WIDTH = 30.0
