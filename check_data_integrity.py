@@ -115,9 +115,17 @@ def check_orphans(wb, warnings):
     for row in srows:
         referenced.add(row[sidx["From ID"]])
         referenced.add(row[sidx["To ID"]])
+    # border points (tripoints, border crossings with no road, a Border
+    # Node's linked junction) are drawn by the border sheets, not by roads
+    bnidx, bnrows = sheet_rows(wb, "Border Nodes")
+    border_linked = {row[bnidx["LinkedJunctionID"]] for row in bnrows}
+    jtype = jidx.get("Junction type")
     for row in jrows:
         jid = row[jidx["ID"]]
-        if jid and jid not in referenced:
+        is_border_point = (jid in border_linked
+                           or (jtype is not None and row[jtype] in ("Tripoint", "BorderCrossing"))
+                           or str(row[jidx["Roads meeting here"]] or "").strip().lower() == "grenspunt")
+        if jid and jid not in referenced and not is_border_point:
             warnings.append(f"[Junctions] {jid} \"{row[jidx['Junction name']]}\" "
                             f"is never used as a Segments From/To ID")
 
@@ -133,7 +141,6 @@ def check_orphans(wb, warnings):
             warnings.append(f"[River Junctions] {rid} \"{row[rjidx['Name']]}\" "
                             f"is never used as a River Segments From/To ID")
 
-    bnidx, bnrows = sheet_rows(wb, "Border Nodes")
     bsidx, bsrows = sheet_rows(wb, "Border Segments")
     border_referenced = set()
     for row in bsrows:
@@ -141,7 +148,10 @@ def check_orphans(wb, warnings):
         border_referenced.add(row[bsidx["ToBorderNodeID"]])
     for row in bnrows:
         bnid = row[bnidx["BorderNodeID"]]
-        if bnid and bnid not in border_referenced:
+        # a crossing on a road lying on a border drawn along a river (no
+        # node of its own on that border segment) is fine
+        on_road = row[bnidx["BorderNodeType"]] == "Crossing" and row[bnidx["LinkedJunctionID"]] in referenced
+        if bnid and bnid not in border_referenced and not on_road:
             warnings.append(f"[Border Nodes] {bnid} \"{row[bnidx['Name']]}\" "
                             f"is never used as a Border Segments From/To ID")
 

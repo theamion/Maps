@@ -5277,9 +5277,9 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                 break
 
     # the switched-on destinations' routes as a translucent glow behind
-    # their roads: main routes stronger, alternatives lighter; on paper the
-    # destinations that are on by default
-    default_keys = {dst['key'] for dst in destinations or [] if dst['default']}
+    # their roads: main routes stronger, alternatives lighter; on paper only
+    # those of PRINT_GLOW_DESTINATIONS
+    glow_print_keys = {dst['key'] for dst in destinations or [] if dst['key'] in PRINT_GLOW_DESTINATIONS}
     for seg in segments:
         poly = polylines.get(seg['edge_id'])
         if not seg_glow[seg['edge_id']] or not poly:
@@ -5299,7 +5299,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             glow = ''.join(f'<path class="route-glow" d="{d}" stroke="{CORRIDOR_GLOW_COLOUR}" '
                            f'stroke-width="{glow_w * (1 - i / n):.1f}" fill="none" stroke-linecap="round" '
                            f'stroke-linejoin="round" opacity="{layer_opacity:.3f}"/>' for i in range(n))
-            cls = ' '.join(['glow'] + [f'gl-{k}' for k in sorted(keys)] + (['glow-print'] if keys & default_keys else []))
+            cls = ' '.join(['glow'] + [f'gl-{k}' for k in sorted(keys)] + (['glow-print'] if keys & glow_print_keys else []))
             parts.append(zoom_wrap(f'<g class="{cls}">{glow}</g>', seg_zoom[seg['edge_id']],
                                    ov_cls(seg_ov[seg['edge_id']]), seg_gate.get(seg['edge_id'])))
 
@@ -5950,7 +5950,7 @@ PRINT_FORCE_VISIBLE_CSS = (
     ' .marker-tier-1, .marker-tier-2, .marker-tier-3, .marker-tier-4 { display: block; }'
     ' .bridge-length-label { display: block; }'
     ' .overview-label { display: none; }'
-    # route glows: only the destinations that are on by default
+    # route glows: only those of PRINT_GLOW_DESTINATIONS
     ' .glow:not(.glow-print) { display: none; }'
     ' .debug-label, .dist-label { display: none; }'
     # junction-to-junction distances and the stretches between fuel stops
@@ -6620,6 +6620,9 @@ MAP_DESTINATIONS = [
     # Valkenburg: the A2 to Kruisdonk, the A79 to exit Valkenburg, up the Cauberg
     dict(key='cauberg', label='Landal Cauberg', sym='Ca', start='Vught', to='Landal Cauberg'),
     dict(key='roche', label='La Roche-en-Ardenne', sym='LR', start='Vught', to='La Roche-en-Ardenne'),
+    # Nationales Automuseum - The Loh Collection (Dietzhölztal-Ewersbach): the A45 to exit 23 Wilnsdorf,
+    # the L722 past Netphen-Deuz and the L1571 to Ewersbach
+    dict(key='automuseum', label='Nationales Automuseum', sym='NA', start='Vught', to='Nationales Automuseum'),
     # Gent (Korenmarkt): from Borne (A1/A50/A59/A58, Antwerpen, the E17 through the Kennedytunnel) and
     # from Alpe d'Huez (A43/A6/A5/A26/A1 past Lille, the A22/E17), both to Gent-Centrum and the B401
     dict(key='gent', label='Gent', sym='Gt', start='Borne', to='Gent (Korenmarkt)',
@@ -6628,11 +6631,12 @@ MAP_DESTINATIONS = [
 ]
 
 # the destinations in groups, one toggle per group in Weergave (`default`: on
-# when the page opens - and on paper the glow of their routes); every
+# when the page opens; on paper only PRINT_GLOW_DESTINATIONS glow); every
 # destination is in exactly one group
 DESTINATION_GROUPS = [
     dict(key='gezin', label='Gezinsvakantie', sym='GV', default=True,
-         members=['berwang', 'serfaus', 'stubai', 'soetehaert', 'bentheim', 'wirfttal', 'cauberg']),
+         members=['berwang', 'serfaus', 'stubai', 'soetehaert', 'bentheim', 'wirfttal', 'cauberg',
+                  'automuseum']),
     dict(key='vroeger', label='Gezinsvakantie vroeger', sym='VR', default=False,
          members=['oetztal', 'haldenmuhle', 'altenau', 'betulle',
                   'grandbois', 'grandboisborne', 'santenay', 'petitebrenne', 'rastignac', 'couderc', 'chaudeau',
@@ -6662,6 +6666,8 @@ def _assign_destination_groups():
 
 _assign_destination_groups()
 SKIPPED_DESTINATIONS = set()   # --skip-destination: keys left out of the build
+# the destinations whose routes (main and alternatives) glow on the print map
+PRINT_GLOW_DESTINATIONS = {'berwang'}
 CORRIDOR_GLOW_COLOUR = "#FFC83D"
 CORRIDOR_GLOW_WIDTH = 30.0
 CORRIDOR_GLOW_LAYERS = 6
