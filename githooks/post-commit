@@ -1,0 +1,18 @@
+#!/bin/sh
+# After a commit on main, only when asked - once with
+#     FRAME_TV=1 git commit ...
+# or always after
+#     git config maps.frameTv true
+# the map pictures the pre-commit hook rendered (holidays-frame-gezin.png,
+# holidays-frame-complete.png) go to the Art Mode gallery of the Samsung
+# The Frame (frame_upload.py: only the ones that changed, the old upload
+# replaced, the Gezinsvakantie map shown). A TV that is off or unreachable
+# is skipped; this never undoes the commit. Without a commit:
+#     python3 frame_upload.py
+branch=$(git symbolic-ref --short HEAD 2>/dev/null)
+[ "$branch" = "main" ] || exit 0
+want=${FRAME_TV:-$(git config --bool maps.frameTv 2>/dev/null)}
+case "$want" in 1|true|yes|on) ;; *) exit 0 ;; esac
+root=$(git rev-parse --show-toplevel)
+python3 "$root/frame_upload.py" "$root/holidays-frame-gezin.png" "$root/holidays-frame-complete.png" || true
+exit 0
