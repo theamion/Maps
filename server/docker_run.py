@@ -7,8 +7,20 @@ as a comment: fill them in by hand. Containers started by docker compose are
 only reported, since their compose file has to come from the backup.
 """
 import json
+import os
 import shlex
 import sys
+
+IMAGE_DEFAULTS = ('PATH', 'LANG', 'S6_', 'UV_', 'PIP_', 'PYTHON', 'GPG_KEY')
+
+
+def host_timezone():
+    try:
+        return open('/etc/timezone').read().strip()
+    except OSError:
+        pass
+    link = os.path.realpath('/etc/localtime')
+    return link.split('/zoneinfo/', 1)[1] if '/zoneinfo/' in link else ''
 
 
 def main():
@@ -39,10 +51,16 @@ def main():
             ro = '' if m.get('RW', True) else ':ro'
             args += ['-v', f"{src}:{m['Destination']}{ro}"]
         for e in c.get('env_kept') or []:
-            args += ['-e', e]
+            k, _, v = e.partition('=')
+            if k == 'TZ' and not v:
+                v = host_timezone()        # value was not kept: use this machine's
+            if v:
+                args += ['-e', f'{k}={v}']
         args.append(c['image'])
-        if c.get('env_names_dropped'):
-            print(f"# {name}: fill in by hand if needed: {', '.join(c['env_names_dropped'])}")
+        # variables the image sets itself need nothing; others might be secrets
+        own = [k for k in c.get('env_names_dropped') or [] if not k.startswith(IMAGE_DEFAULTS)]
+        if own:
+            print(f"# {name}: fill in by hand if needed: {', '.join(own)}")
         print(shlex.join(args))
 
 

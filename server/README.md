@@ -24,14 +24,28 @@ the backup; you log in to them again on the new machine.
 The repo is public, so the sensitive part of the inventory (addresses, ports,
 Tailscale, the Home Assistant container) goes into git only encrypted:
 `inventory/private.tar.gpg`, encrypted to the gpg key `server-inventaris`.
-Read it with `server/inventory.sh --show-private`. `backup.sh` puts that key
-(protected by its passphrase) into the backup. Also keep a copy of it somewhere
+Read it with `server/inventory.sh --show-private` (asks for the passphrase of
+the key); `server/inventory.sh --private-to DIR` writes it unencrypted into
+DIR instead, to check what goes in.
+
+Docker needs root here, so the Home Assistant part comes from
+`~/.local/state/server-inventory/docker-inspect.json`, made once with sudo and
+with every environment value removed. Make it again after changing the
+container:
+```
+sudo docker inspect $(sudo docker ps -aq) | python3 -c 'import json,sys; d=json.load(sys.stdin); [c["Config"].update(Env=[e.split("=",1)[0]+"=" for e in c["Config"].get("Env") or []]) for c in d]; json.dump(d,sys.stdout)' > ~/.local/state/server-inventory/docker-inspect.json
+```
+
+`backup.sh` puts the gpg key (protected by its passphrase) into the backup. Also keep a copy of it somewhere
 else, or the private part can no longer be read once the laptop is gone.
 
 ## The move
 
-1. On the old machine: `bash ~/Python/Maps/server/backup.sh` (add
-   `--with-osm` to also take the 18 GB of OSM extracts).
+1. On the old machine: `bash ~/Python/Maps/server/backup.sh --stop-docker`
+   (`--stop-docker` stops Home Assistant for a moment so its database is
+   consistent; add `--with-osm` to also take the 18 GB of OSM extracts).
+   The Home Assistant folder goes back to the same path, so use the same
+   user name (theamion) on the new machine.
 2. Copy `~/backups/server-backup-*.tar.gz` (and the `-docker` file) to the
    new machine.
 3. On the new machine:

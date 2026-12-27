@@ -24,9 +24,18 @@ if [ "${1:-}" = "--show-private" ]; then
     echo "decrypted into $dest (remove it when done)"; ls "$dest"; exit 0
 fi
 
+# --private-to DIR: write the private part unencrypted into DIR (to check it)
+# instead of encrypting it into git
+PLAIN=""
+if [ "${1:-}" = "--private-to" ]; then PLAIN=$(realpath "$2"); fi
+
 mkdir -p "$OUT" "$STATE"
 chmod 700 "$STATE"
-PRIV=$(mktemp -d); trap 'rm -rf "$PRIV"' EXIT
+if [ -n "$PLAIN" ]; then
+    mkdir -p "$PLAIN"; PRIV="$PLAIN"
+else
+    PRIV=$(mktemp -d); trap 'rm -rf "$PRIV"' EXIT
+fi
 chmod 700 "$PRIV"
 
 # ---------- public ----------
@@ -161,7 +170,9 @@ done > "$PRIV/secret-file-names.txt"
 
 # encrypt only when the content changed (gpg output differs every run)
 sum=$(cd "$PRIV" && find . -type f | sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
-if ! gpg --list-keys "$INV_KEY" >/dev/null 2>&1; then
+if [ -n "$PLAIN" ]; then
+    echo "inventory: private part NOT encrypted, in $PLAIN (remove it when done)" >&2
+elif ! gpg --list-keys "$INV_KEY" >/dev/null 2>&1; then
     echo "inventory: no gpg key '$INV_KEY', private part skipped (see server/README.md)" >&2
 elif [ "$sum" != "$(cat "$STATE/private.sha256" 2>/dev/null)" ] || [ ! -f "$OUT/private.tar.gpg" ]; then
     tar -C "$PRIV" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -c . |
