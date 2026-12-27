@@ -1,0 +1,9 @@
+[Unit]
+Description=Home Control: elke 5 minuten meten
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

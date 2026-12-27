@@ -1,0 +1,10 @@
+[Unit]
+Description=Wekelijkse controle van The Frame
+
+[Timer]
+OnCalendar=Sun 11:00
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

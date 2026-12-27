@@ -1,0 +1,5 @@
+os: Ubuntu 26.04.1 LTS
+arch: amd64
+cpus: 4
+ram_gb: 7.6
+linger: yes

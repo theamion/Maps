@@ -1,0 +1,10 @@
+canonical-livepatch -
+chatgpt-desktop -
+claude-ai-desktop -
+claudeai-desktop -
+code classic
+curl -
+firefox -
+spotify -
+thunderbird -
+vlc -

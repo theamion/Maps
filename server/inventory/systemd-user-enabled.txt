@@ -1,0 +1,7 @@
+claude-sessies.service default.target
+frame-sync.timer timers.target
+home-control-dashboard.service default.target
+home-control-meet.timer timers.target
+server-inventory.timer timers.target
+snap.firmware-updater.firmware-notifier.timer timers.target
+snap.snapd-desktop-integration.snapd-desktop-integration.service default.target
