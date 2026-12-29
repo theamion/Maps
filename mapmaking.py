@@ -5015,7 +5015,17 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         pair = {c.strip().upper() for c in str(seg_b.get('pair') or '').split('/')}
         wanted = max(1, int(total / (BORDER_LABEL_EVERY * CANVAS_SCALE)))
         placed = 0
-        for L, (x1, y1), (x2, y2) in sorted(legs, key=lambda t: -t[0]):
+        # longest legs first; legs of the same length (a schematic staircase
+        # has many) keep their order along the route, also when the float
+        # maths makes them differ in the last decimals (it does so between
+        # Python versions), so the names cannot jump to another leg
+        by_len, group_len = [], None
+        for i in sorted(range(len(legs)), key=lambda i: -legs[i][0]):
+            if group_len is None or legs[i][0] < group_len - 1e-6:
+                group_len = legs[i][0]
+                by_len.append([])
+            by_len[-1].append(i)
+        for L, (x1, y1), (x2, y2) in (legs[i] for grp in by_len for i in sorted(grp)):
             if placed >= wanted or L < 1e-6:
                 break
             ux, uy = (x2 - x1) / L, (y2 - y1) / L

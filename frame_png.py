@@ -20,7 +20,8 @@ def main():
     chrome = next((c for c in ('google-chrome', 'chromium', 'chromium-browser') if shutil.which(c)), None)
     if not chrome:
         sys.exit('frame_png.py: no Chrome/Chromium found')
-    head = open(src, encoding='utf-8').read(4000)
+    with open(src, encoding='utf-8') as fh:
+        head = fh.read(4000)
     vb = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', head)
     vw, vh = float(vb.group(1)), float(vb.group(2))
     bg = re.search(r'<rect x="0" y="0" width="[\d.]+" height="[\d.]+" fill="([^"]+)"', head)
