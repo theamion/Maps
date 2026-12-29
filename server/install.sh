@@ -35,9 +35,9 @@ PKGS=(
     # Python for Maps and home-control (from Debian, not pip)
     python3 python3-pip python3-venv python3-openpyxl python3-networkx
     python3-cairosvg python3-pil python3-requests python3-websocket
-    # rendering the Frame PNGs headless (frame_png.py finds chromium) and fonts
-    # that match the old machine (Arial -> Liberation Sans, Georgia -> Noto Serif)
-    chromium fonts-liberation fonts-noto-core imagemagick
+    # fonts that match the old machine for the PDF and the SVGs
+    # (Arial -> Liberation Sans, Georgia -> Noto Serif)
+    fonts-liberation fonts-noto-core imagemagick
     # GitHub CLI, Docker (Home Assistant), Node (home-control/eufy)
     gh docker.io nodejs npm
 )
@@ -76,7 +76,7 @@ echo "log in later by running: claude"
 
 # ---------------------------------------------------------------- Python extras
 step "4/10 Python packages that Debian does not have (pip --user)"
-# only samsungtvws (frame_upload.py); the rest comes from apt above
+# only samsungtvws (~/Pictures/frame/frame_sync.py); the rest comes from apt above
 python3 -c 'import samsungtvws' 2>/dev/null ||
     python3 -m pip install --user --break-system-packages samsungtvws
 
@@ -163,6 +163,6 @@ cat <<EOF
 
 Done. Still to do by hand:
   - claude                      log in to Claude Code
-  - python3 ~/Python/Maps/frame_upload.py --host <TV-IP>   pair the Frame again
+  - pair the Frame again with ~/Pictures/frame/frame_sync.py (its own project)
   - check: systemctl --user list-timers; sudo docker ps; tailscale status
 EOF

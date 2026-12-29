@@ -53,8 +53,8 @@ else, or the private part can no longer be read once the laptop is gone.
    curl -fsSLO https://raw.githubusercontent.com/theamion/Maps/main/server/install.sh
    bash install.sh --backup server-backup-YYYYmmdd-HHMM.tar.gz
    ```
-4. Log in to Claude (`claude`) and pair the Frame again
-   (`python3 ~/Python/Maps/frame_upload.py`).
+4. Log in to Claude (`claude`) and pair the Frame again from its own project
+   (`~/Pictures/frame/frame_sync.py`).
 
 Not moved, because the server has no desktop: the desktop apps (Claude Desktop,
 ChatGPT, Firefox, Thunderbird, Spotify, VLC, VS Code, DOSBox) and lighttpd/PHP
