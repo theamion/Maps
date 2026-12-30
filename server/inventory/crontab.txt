@@ -1,1 +1,0 @@
-@reboot sleep 30; SHELL=/bin/bash LANG=C.UTF-8 /bin/bash $HOME/start-claude.sh > $HOME/start-claude.log 2>&1

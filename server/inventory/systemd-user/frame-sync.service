@@ -1,9 +1,0 @@
-[Unit]
-Description=The Frame spiegelen naar ~/Pictures/frame/mirror
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/python3 -u -W ignore %h/Pictures/frame/frame_sync.py
-TimeoutStartSec=15min
-MemoryMax=1G
-Nice=10

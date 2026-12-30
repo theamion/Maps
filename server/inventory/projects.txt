@@ -1,4 +1,0 @@
-Maps git remote=https://github.com/theamion/Maps.git branch=main
-StuurpenCalc no-git
-home-control git remote=none branch=master
-Pictures/frame no-git
