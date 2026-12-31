@@ -58,9 +58,9 @@ interrupt the script (Ctrl+C, laptop sleeps) you can just run it again
 and it will skip everything already resolved (junctions that ended in
 ERROR are retried).
 
-By default it reads junctions_topology_v6.xlsx and Holidays.xlsx next to
+By default it reads maps.db and Holidays.xlsx next to
 this script and writes the OSM columns into the Junctions tab of
-junctions_topology_v6.xlsx itself. Re-running refills the existing OSM
+maps.db itself. Re-running refills the existing OSM
 columns instead of adding new ones. Pass --holidays-xlsx '' to skip the
 Holidays step and go straight to OSM.
 
@@ -68,7 +68,7 @@ Usage:
     python3 osm_verify_junctions.py
 
     # do a small test run first, into a copy:
-    python3 osm_verify_junctions.py --output test.xlsx --cache test_cache.json --limit 10
+    python3 osm_verify_junctions.py --output test.db --cache test_cache.json --limit 10
 """
 import argparse
 import difflib
@@ -81,9 +81,11 @@ import unicodedata
 from openpyxl import load_workbook
 
 from osm_local import DEFAULT_EXTRACTS_DIR, GeofabrikLocal
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the repository
+from holidaymap.db import DEFAULT_DB, open_data  # noqa: E402
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_XLSX = os.path.join(SCRIPT_DIR, "junctions_topology_v6.xlsx")
+SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository
 DEFAULT_HOLIDAYS = os.path.join(SCRIPT_DIR, "Holidays.xlsx")
 DEFAULT_CACHE = os.path.join(SCRIPT_DIR, "osm_junction_cache.json")
 
@@ -464,7 +466,7 @@ def verify_one(jid, name, roads_meeting, country, cur_lat, cur_lon, local, radii
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--xlsx", default=DEFAULT_XLSX)
+    ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--output", default=None,
                     help="workbook to write the OSM columns to (default: the --xlsx workbook itself)")
     ap.add_argument("--cache", default=DEFAULT_CACHE)
@@ -481,7 +483,7 @@ def main():
                      help="minimum fuzzy-match ratio (0-1) to accept a Holidays.xlsx match")
     args = ap.parse_args()
     if args.output is None:
-        args.output = args.xlsx
+        args.output = args.db
 
     radii_m = [int(float(r) * 1000) for r in args.radii_km.split(",")]
 
@@ -500,7 +502,7 @@ def main():
             cache = json.load(f)
         print(f"Cache geladen: {len(cache)} junctions al eerder opgezocht.")
 
-    wb = load_workbook(args.xlsx, data_only=True)
+    wb = open_data(args.db)
     ws = wb["Junctions"]
     rows = list(ws.iter_rows(min_row=2, values_only=False))
     if args.limit:
@@ -534,7 +536,7 @@ def main():
             json.dump(cache, f, ensure_ascii=False, indent=1)
 
     # --- write output workbook with new, additive columns ---
-    wb_out = load_workbook(args.xlsx)
+    wb_out = open_data(args.db)
     ws_out = wb_out["Junctions"]
     headers = ["OSM status", "OSM naam", "OSM node", "OSM lat", "OSM lon",
                "OSM afstand tot huidige coord (km)", "OSM kandidaten gevonden", "OSM zoekradius (km)"]

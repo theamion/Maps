@@ -1,32 +1,57 @@
 # Maps: holiday route database tools
 
-Scripts that build maps and route diagrams from an Excel workbook of motorway
+Scripts that build maps and route diagrams from a database of motorway
 junctions, roads and segments, plus bridges, fuel stations, rivers and borders.
 The network covers the Netherlands, Belgium, Luxembourg, Germany and Austria.
 
 Every script runs without arguments. By default each one reads and writes files
-in the script's own folder, whichever directory you run it from.
+in the repository folder, whichever directory you run it from.
 
 ## Files
 
 | File | Role |
 |------|------|
-| `junctions_topology_v6.xlsx` | **Active database.** All scripts read it by default, and the OSM checks write their results into it. v5 plus every OSRM-verified segment distance (217 of 223) |
-| `junctions_topology_v5.xlsx` | **Archive.** Frozen snapshot from before the v6 distance refresh. Nothing reads it any more, so edits there don't reach the map |
-| `Holidays.xlsx` | **Reference.** The original source (`Database` sheet), used by `osm_verify_junctions.py` as its first source for coordinates |
-| `junctions_topology_v4.xlsx` | Previous workbook, which includes the research sheets `Tankstations` and `Nieuwe Points` |
-| `mapmaking.py` | The map and every route diagram in one HTML page with tabs → `holidays.html` |
-| `map_icons.py` | The brand-icon system `mapmaking.py` draws on fuel stations: loading `icons/fuel` and `icons/food`, the coloured-badge fallback, and the `Fuel brand`/`Food brand(s)` text parsing |
+| `maps.db` | **The map data** (SQLite, local only, in `.gitignore`). One table per sheet of the old workbook, same column names; every script reads it, and the OSM checks write their results into it. A copy of the previous state goes to `db-backups/` before each save (the newest 20 are kept) |
+| `maps-data.xlsx` | **Export, to look at.** Written by the commit hook from `maps.db` (`python3 -m holidaymap.db export`); edits in it are not read back |
+| `Holidays.xlsx` | **Reference.** The original source (`Database` sheet), used by `tools/osm_verify_junctions.py` as its first source for coordinates |
+| `old-workbooks/` | The datas `junctions_topology_v4/v5/v6.xlsx` from before the move to SQLite (local only; v6 was imported into `maps.db`) |
+| `mapmaking.py` | Starts the build: the map and every route diagram in one HTML page with tabs → `holidays.html`, plus the print versions (`holidaymap/cli.py`) |
+| `holidaymap/` | The map code, one module per subject; `holidaymap/__init__.py` lists them. `db.py` is the data layer (SQLite, the Excel export), `cache.py` the build cache |
+| `holidaymap/map_icons.py` | The brand-icon system drawn on fuel stations: loading `icons/fuel` and `icons/food`, the coloured-badge fallback, and the `Fuel brand`/`Food brand(s)` text parsing |
 | `icons/fuel/`, `icons/food/` | The actual logo image files, one per brand |
-| `serways_brands.py` | Finds each German station's fast-food/coffee brand(s) on serways.de → `Food brand(s)` in the Points tab |
-| `osm_verify_junctions.py` | Checks junction coordinates against Holidays.xlsx and OpenStreetMap |
-| `osm_segment_distances.py` | Checks segment distances against OSRM driving distances |
-| `osm_point_leg_distances.py` | Measures each fuel station's distance along its segment with OSRM → `OSM DistanceFromStart (km)` in the Points tab (used by the route diagram) |
-| `osm_local.py` | Answers the OpenStreetMap lookups of the two `osm_*` scripts above from local Geofabrik extracts (downloaded once into `osm_extracts/`) instead of a public Overpass server. `python3 osm_local.py rivers [region...]` and `pois [region...]` build per-country caches of the rivers and of the fuel stations, services, bridges and tunnels, for completing rivers and surveying new routes |
-| `apply_osm_coords.py`, `apply_osm_distances.py` | Copy reviewed OSM results into `Latitude`/`Longitude` and `Distance (km)` |
-| `check_data_integrity.py` | Checks the workbook's cross-sheet references (segments, points, river and border chains, duplicate IDs) and warns about orphans |
+| `tools/serways_brands.py` | Finds each German station's fast-food/coffee brand(s) on serways.de → `Food brand(s)` in the Points table |
+| `tools/osm_verify_junctions.py` | Checks junction coordinates against Holidays.xlsx and OpenStreetMap |
+| `tools/osm_segment_distances.py` | Checks segment distances against OSRM driving distances |
+| `tools/osm_point_leg_distances.py` | Measures each fuel station's distance along its segment with OSRM → `OSM DistanceFromStart (km)` in the Points table (used by the route diagram) |
+| `tools/osm_local.py` | Answers the OpenStreetMap lookups of the `osm_*` scripts from local Geofabrik extracts (downloaded once into `osm_extracts/`) instead of a public Overpass server. `python3 tools/osm_local.py rivers [region...]` and `pois [region...]` build per-country caches of the rivers and of the fuel stations, services, bridges and tunnels |
+| `tools/apply_osm_coords.py`, `tools/apply_osm_distances.py` | Copy reviewed OSM results into `Latitude`/`Longitude` and `Distance (km)` |
+| `tools/check_data_integrity.py` | Checks the data's cross-table references (segments, points, river and border chains, duplicate IDs) and warns about orphans |
+| `tools/visual_diff.py` | Compares two map SVGs: labels that moved, appeared or went, and crops old / new / difference of the areas that changed, as an HTML report |
+| `tests/` | The tests (`python3 -m pytest tests`, or `python3 -m unittest discover -s tests -t .`) |
 | `osm_junction_cache.json`, `osm_segment_cache.json`, `serways_cache.json` | Caches for the OSM/serways checks, so runs can resume |
-| `generate_map_v2.deprecatedpy`, `generate_graph.deprecatedpy` | Superseded by `mapmaking.py`. Kept for reference only |
+| `archive/` | Superseded scripts and pages, kept for reference only |
+
+## Working with the data
+
+`maps.db` is the only source; change it with a script (or Claude), not by hand
+in the Excel export. `holidaymap/db.py` reads and writes it with the same
+sheet/cell interface the scripts used with openpyxl:
+
+```bash
+python3 -m holidaymap.db tables                 # tables and row counts
+python3 -m holidaymap.db export                 # maps.db -> maps-data.xlsx
+python3 -m holidaymap.db check                  # does the export match the database?
+python3 -m holidaymap.db import some.xlsx --force   # replace maps.db by a workbook
+```
+
+## Build cache
+
+The slowest steps of the build (routing the rivers and the borders) keep their
+result in `.build-cache/`, under a hash of exactly what went into them and of
+the code. The print maps therefore take the lines of the html map, and a build
+whose roads, rivers and borders didn't change takes them from the last build.
+Messages such a step printed are printed again on a hit. Compute everything
+afresh with `python3 mapmaking.py --no-cache` (or `MAPS_NO_CACHE=1`).
 
 ## Publishing
 
@@ -34,8 +59,9 @@ The map is published with GitHub Pages at
 **https://theamion.github.io/Maps/holidays.html**, from the `main` branch of
 https://github.com/theamion/Maps.
 
-A git hook in `githooks/pre-commit` runs `mapmaking.py` before every commit on
-`main` and adds the fresh `holidays.html` to that commit, together with the
+A git hook in `githooks/pre-commit` runs before every commit on `main`. It first
+checks the data (`tools/check_data_integrity.py`) and runs the tests; either
+failing stops the commit. Then it runs `mapmaking.py` and adds the fresh `holidays.html` to that commit, together with the
 printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (4A0
 portrait, 168 × 238 cm, with every bridge, tunnel, fuel-station and
 point-of-interest name and brand logo readable; without the landscape layer).
@@ -61,7 +87,7 @@ updates the page, usually live within a minute or two after the push.
 
 The build writes a timestamped line per step to stderr: the time, the time since
 the start, the peak memory, which map (`kaart (html)`, `print compleet`, `print
-standaard`) and the step (reading the workbook, drawing, rivers, ridges, border
+standaard`) and the step (reading the data, drawing, rivers, ridges, border
 routing, label placement, the PDF, the route tabs). A ridge or border line that
 takes over a minute is named. The hook copies these lines to `.git/build.log`, so
 a commit's build can be followed from another terminal with
@@ -69,21 +95,27 @@ a commit's build can be followed from another terminal with
 
 - In a new clone, turn the hook on once with `git config core.hooksPath githooks`.
 - Skip it for one commit with `git commit --no-verify`.
-- If `mapmaking.py` fails (for example because the workbook is missing), the
+- If `mapmaking.py` fails (for example because `maps.db` is missing), the
   commit is stopped.
+- After the build it exports the data to `maps-data.xlsx` and compares the new
+  print maps with the committed ones (`tools/visual_diff.py`). The report,
+  with crops old | new | difference of every area that changed, is
+  `.git/visual-report/index.html`. It only reports; it never stops a commit.
 
-The workbooks and OSM caches are in `.gitignore`, so they stay local. Only the
-generated page shows their data.
+`maps.db`, its export and backups, the old workbooks and the OSM caches are in
+`.gitignore`, so they stay local. Only the generated page shows their data.
 
 ## Requirements
 
 - Python 3
-- `openpyxl` (all scripts)
+- `openpyxl` (the Excel export and import)
+- `pytest` (optional; the tests also run with `unittest`)
+- `Pillow` (`tools/visual_diff.py`, the brand icons)
 - `networkx` (`mapmaking.py`)
 - `requests` (`osm_segment_distances.py` and `osm_point_leg_distances.py` for
   OSRM; `osm_verify_junctions.py` and `serways_brands.py` only need the
   standard library)
-- `cairosvg` (optional, only for `mapmaking.py --print-pdf`)
+- `cairosvg` (`mapmaking.py --print-pdf` and `tools/visual_diff.py`)
 
 ```bash
 pip install openpyxl networkx requests
@@ -94,14 +126,14 @@ pip install cairosvg   # only for the PDF print version
 
 ```bash
 cd /home/theamion/Python/Maps
-python3 osm_verify_junctions.py      # 1. check junction coordinates → Junctions tab
-python3 osm_segment_distances.py     # 2. check segment distances → Segments tab
-python3 check_data_integrity.py      # 3. check the workbook's references and orphans
-python3 mapmaking.py                 # map + every route tab → holidays.html
+python3 tools/osm_verify_junctions.py   # 1. check junction coordinates → Junctions table
+python3 tools/osm_segment_distances.py  # 2. check segment distances → Segments table
+python3 tools/check_data_integrity.py   # 3. check the data's references and orphans
+python3 -m pytest tests                 # 4. the tests
+python3 mapmaking.py                    # map + every route tab → holidays.html
 ```
 
-The OSM scripts save into `junctions_topology_v6.xlsx`, so close the workbook in
-Excel before running them.
+The OSM scripts save into `maps.db` (with a backup in `db-backups/` first).
 
 ## mapmaking.py: map and route diagram
 
@@ -153,7 +185,7 @@ seconds per route tab.
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--xlsx` | `junctions_topology_v6.xlsx` | Input workbook |
+| `--db` | `maps.db` | The map data (SQLite) |
 | `--output` | `holidays.html` | Output HTML file (overwritten) |
 | **Kaart tab** | | |
 | `--map-title` | `Holidays Schematic Map` | Page title |
@@ -591,13 +623,13 @@ side is read from the land colours, so the names are never the wrong way round.
 #### Labels without road or exit numbers
 
 Junction, bridge and tunnel labels on the map carry no road or exit numbers: a
-bracketed road reference or exit number is left out when the workbook names are
+bracketed road reference or exit number is left out when the data names are
 loaded (`strip_road_refs`), so "Saran (A10/A71)" reads "Saran", "Pont sur la
 Vienne (A20)" reads "Pont sur la Vienne", "Mussidan (A89, afrit 13)" reads
 "Mussidan" and "Galleria (A1var, 2295 m)" reads "Galleria (2295 m)". The one label that does
 show an exit is an Autohof's: its own name with its exit number in square
 brackets, "Auf der Stein [47]" (Points column `Exit number`, checked against the
-OSM motorway junction next to it). The workbook
+OSM motorway junction next to it). The data
 keeps the full names; `find_junction_by_name` (start, via, alternatives in
 `MAP_DESTINATIONS`) and the natural-region lists still match on them.
 
@@ -611,7 +643,7 @@ its own `Junction type`; a `Crossing` without a junction or river gets the
 circle in the colours of the road passing it (or a warning if none does). The
 build also warns for every place a road crosses a land border away from any
 border node (`border X -> Y: crossed by road E... without a border crossing`). Where
-the workbook has the same road on both sides (a local road, or the far side is
+the data has the same road on both sides (a local road, or the far side is
 not on the map, such as Walserberg), the second half is a lighter tint of the
 same colour. A border crossing on a river that is not a road bridge or tunnel
 (a Border Node of type `Crossing` or `RiverIntersection` linked only to a River
@@ -795,7 +827,7 @@ wrong side.
 
 ### serways_brands.py: food/coffee brands from serways.de
 
-For a German Autobahn station, run `python3 serways_brands.py` to look up its
+For a German Autobahn station, run `python3 tools/serways_brands.py` to look up its
 real fast-food/coffee brand(s) on serways.de (the consumer site of Tank &
 Rast, which operates almost every Autobahn service area) and write them into
 `Food brand(s)` in the Points tab. It matches a Points row to a serways.de
@@ -812,7 +844,7 @@ only for a row it could match.
 
 ### Natural regions and lakes (Kaart only)
 
-The workbook's **NaturalRegions** tab draws the nature areas (Veluwe, Ardennen
+The data's **NaturalRegions** tab draws the nature areas (Veluwe, Ardennen
 & Eifel, Sauerland, Hunsrück, Westerwald, Taunus, Spessart, Odenwald,
 Pfälzerwald, Vogezen, Elzas, Zwarte Woud, Schwäbische Alb, Jura, Morvan,
 Centraal Massief, Landes de Gascogne, Camargue, Dolomieten, Lüneburger Heide,
@@ -1059,7 +1091,7 @@ Where two roads without a shared junction cross on the map,
 `resolve_road_crossings()` tries the other shapes on the allowed angles (the
 other elbow, the three-leg forms) and keeps one that crosses fewer roads; a
 crossing no shape removes stays and is reported as a warning - it usually
-means a junction is missing in the workbook (the A36/A39 near Dole).
+means a junction is missing in the data (the A36/A39 near Dole).
 
 ### Exit direction (Segments sheet, optional)
 
@@ -1192,7 +1224,7 @@ destinations: `MAP_DESTINATIONS`, `MAP_ROUTE_MIN_RUN_KM`.
 ## OpenStreetMap checks
 
 Both scripts write their results as extra columns in
-`junctions_topology_v6.xlsx`. They never change existing columns such as
+`maps.db`. They never change existing columns such as
 `Latitude`, `Longitude` or `Distance (km)`, so you review the results and decide
 what to correct.
 
@@ -1218,8 +1250,8 @@ machine, and the other mirrors are just as easy to overload. Instead
   or France), so build the caches up front:
 
   ```bash
-  python3 osm_local.py build            # every extract that has no cache yet
-  python3 osm_local.py build germany    # rebuild one (e.g. after a fresh download)
+  python3 tools/osm_local.py build            # every extract that has no cache yet
+  python3 tools/osm_local.py build germany    # rebuild one (e.g. after a fresh download)
   ```
 
 - a coordinate is answered from the extract on disk that covers it. Only
@@ -1234,9 +1266,9 @@ machine, and the other mirrors are just as easy to overload. Instead
   extract stays in use until the new one is ready:
 
   ```bash
-  python3 osm_local.py status           # age of every extract
-  python3 osm_local.py refresh          # download outdated extracts again and rebuild their caches
-  python3 osm_local.py refresh france --force   # one country, whatever its age
+  python3 tools/osm_local.py status           # age of every extract
+  python3 tools/osm_local.py refresh          # download outdated extracts again and rebuild their caches
+  python3 tools/osm_local.py refresh france --force   # one country, whatever its age
   ```
 
 Results go into a JSON cache after every item, so you can stop with Ctrl+C and
@@ -1251,8 +1283,8 @@ Options for both scripts:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--xlsx` | `junctions_topology_v6.xlsx` | Workbook to read |
-| `--output` | same as `--xlsx` | Workbook to write to. Pass another name to write to a copy |
+| `--db` | `maps.db` | The data to read |
+| `--output` | same as `--db` | Where to write. Pass another name to write to a copy |
 | `--cache` | `osm_junction_cache.json` / `osm_segment_cache.json` | Cache file |
 | `--limit N` | all | Only process the first N items (for testing) |
 | `--delay`, `--batch-size`, `--batch-pause` | | Pauses between OSRM requests (`osm_segment_distances.py`, `osm_point_leg_distances.py`) |
@@ -1261,7 +1293,7 @@ Options for both scripts:
 Test run that leaves the database untouched:
 
 ```bash
-python3 osm_verify_junctions.py --output test.xlsx --cache test_cache.json --limit 10
+python3 tools/osm_verify_junctions.py --output test.db --cache test_cache.json --limit 10
 ```
 
 ### 1. osm_verify_junctions.py
@@ -1334,11 +1366,11 @@ distance is still a good approximation.
 
 Once you've reviewed the OSM columns, two small scripts copy them into the
 columns that `mapmaking.py` uses. Both save straight into
-`junctions_topology_v6.xlsx`, so close it in Excel first.
+`maps.db`, so close it in Excel first.
 
 ```bash
-python3 apply_osm_coords.py      # Junctions: OSM lat/lon → Latitude/Longitude (where both are filled)
-python3 apply_osm_distances.py   # Segments: OSRM route afstand → Distance (km) (where OSRM status is OK)
+python3 tools/apply_osm_coords.py      # Junctions: OSM lat/lon → Latitude/Longitude (where both are filled)
+python3 tools/apply_osm_distances.py   # Segments: OSRM route afstand → Distance (km) (where OSRM status is OK)
 ```
 
 Apply the coordinates first and run `osm_segment_distances.py` after that, since
@@ -1347,12 +1379,12 @@ the distances are measured from the junction coordinates.
 To measure and apply the distances in one go, skipping the review step:
 
 ```bash
-python3 osm_segment_distances.py --apply
+python3 tools/osm_segment_distances.py --apply
 ```
 
-## Workbook sheets (junctions_topology_v6.xlsx)
+## Data tables (maps.db)
 
-| Sheet | Contents | Used by |
+| Table | Contents | Used by |
 |-------|----------|---------|
 | `Junctions` | ID, name, roads meeting here, country, lat/lon, layout region, `Geography lock`, `Max move`, tier, type | all scripts |
 | `Roads` | Road ID, number, hierarchy (Primary/Secondary/Connector/Local), layout parameters | mapmaking |

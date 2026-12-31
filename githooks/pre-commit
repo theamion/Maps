@@ -1,11 +1,17 @@
 #!/bin/sh
-# Rebuilds holidays.html with mapmaking.py before every commit on main, plus
-# the printable map (holidays-kaart.svg and holidays-kaart.pdf, 4A0 portrait,
-# linked from the page's Weergave menu; only the Alps: without the
-# destinations in France, Italy and England), holidays-complete.svg (the same print map with
-# every destination) and the route SVGs in ROUTE_SVGS
-# (route-vught-berwang.svg, route-vught-serfaus.svg), and adds them to that commit, so
-# each push to main publishes the current map on GitHub Pages.
+# Before every commit on main:
+#   1. checks the map data (maps.db: tools/check_data_integrity.py) and runs
+#      the tests (tests/); either failing stops the commit;
+#   2. rebuilds holidays.html, the printable map (holidays-kaart.svg and
+#      holidays-kaart.pdf, 4A0 portrait, linked from the page's Weergave
+#      menu; only the Alps: without the destinations in France, Italy and
+#      England), holidays-complete.svg (the same print map with every
+#      destination) and the route SVGs in ROUTE_SVGS, and adds them to the
+#      commit, so each push to main publishes the current map on GitHub Pages;
+#   3. exports the data to maps-data.xlsx (local, to look at);
+#   4. compares the new print maps with the committed ones
+#      (tools/visual_diff.py): what moved, with crops old | new | difference,
+#      in .git/visual-report/index.html. This only reports.
 # Enabled with:  git config core.hooksPath githooks
 # Skip it once with:           git commit --no-verify
 
@@ -13,21 +19,46 @@ branch=$(git symbolic-ref --short HEAD 2>/dev/null)
 [ "$branch" = "main" ] || exit 0
 
 root=$(git rev-parse --show-toplevel)
+gitdir=$(git rev-parse --git-dir)
+log="$gitdir/build.log"
+# a fixed hash seed: the same data and code give byte-identical output
+export PYTHONHASHSEED=0
 
 # reminder: the local OpenStreetMap extracts are refreshed about every 6 months
 if [ -d "$root/osm_extracts" ]; then
-    stale=$(python3 "$root/osm_local.py" status --dir "$root/osm_extracts" 2>/dev/null | grep VERVERSEN)
+    stale=$(python3 "$root/tools/osm_local.py" status --dir "$root/osm_extracts" 2>/dev/null | grep VERVERSEN)
     if [ -n "$stale" ]; then
         echo "pre-commit: LET OP, deze OSM-extracts zijn ouder dan 6 maanden:" >&2
         echo "$stale" >&2
-        echo "pre-commit: ververs ze met: python3 osm_local.py refresh" >&2
+        echo "pre-commit: ververs ze met: python3 tools/osm_local.py refresh" >&2
     fi
 fi
 
-# the build's progress (a timestamped line per step) goes to the terminal and to
-# .git/build.log as well, so a long build can be followed from elsewhere with
-#   tail -f .git/build.log
-log="$(git rev-parse --git-dir)/build.log"
+# 1. data and tests (a minute at most, before the long build)
+if [ ! -f "$root/maps.db" ]; then
+    echo "pre-commit: maps.db not found (the map data, local only), commit stopped." >&2
+    exit 1
+fi
+if ! python3 "$root/tools/check_data_integrity.py" "$root/maps.db" > "$gitdir/integrity.log" 2>&1; then
+    grep -E '^ERROR|error\(s\)' "$gitdir/integrity.log" | tail -20 >&2
+    echo "pre-commit: the data has errors (all of it: $gitdir/integrity.log), commit stopped." >&2
+    exit 1
+fi
+if python3 -c 'import pytest' 2>/dev/null; then
+    tests="python3 -m pytest -q $root/tests"
+else
+    tests="python3 -m unittest discover -s $root/tests -t $root"
+fi
+if ! (cd "$root" && $tests) > "$gitdir/tests.log" 2>&1; then
+    tail -30 "$gitdir/tests.log" >&2
+    echo "pre-commit: tests failed (all of it: $gitdir/tests.log), commit stopped." >&2
+    exit 1
+fi
+echo "pre-commit: data and tests OK ($(tail -1 "$gitdir/tests.log"))"
+
+# 2. the build; its progress (a timestamped line per step) goes to the
+# terminal and to .git/build.log as well, so a long build can be followed
+# from elsewhere with:  tail -f .git/build.log
 echo "pre-commit: rebuilding holidays.html and the printable map (follow it with: tail -f $log) ..."
 { python3 "$root/mapmaking.py" --output "$root/holidays.html" \
         --print-svg "$root/holidays-kaart.svg" --print-pdf "$root/holidays-kaart.pdf" \
@@ -47,5 +78,27 @@ if git cat-file -e HEAD:holidays-kaart.svg 2>/dev/null \
         && git cat-file -e HEAD:holidays-kaart.pdf 2>/dev/null; then
     git checkout HEAD -- "$root/holidays-kaart.pdf"
 fi
+
+# 3. the data as Excel, to look at (changes in it are not read back)
+python3 -m holidaymap.db export --db "$root/maps.db" --xlsx "$root/maps-data.xlsx" 2>&1 | tee -a "$log" >&2 \
+    || echo "pre-commit: LET OP, the Excel export failed (the commit goes on)" >&2
+
+# 4. what changed on the print maps, compared with the last commit (report only)
+report="$gitdir/visual-report"
+rm -rf "$report"; mkdir -p "$report"
+{
+    echo '<!doctype html><meta charset="utf-8"><title>Kaartverschillen</title><h1>Kaartverschillen</h1><ul>'
+    for svg in holidays-kaart.svg holidays-complete.svg; do
+        if git cat-file -e "HEAD:$svg" 2>/dev/null; then
+            git show "HEAD:$svg" > "$report/old-$svg"
+            nice python3 "$root/tools/visual_diff.py" "$report/old-$svg" "$root/$svg" "$report/${svg%.svg}" \
+                --title "$svg" >&2 2>>"$log" || echo "pre-commit: visual comparison of $svg failed" >&2
+            rm -f "$report/old-$svg"
+            echo "<li><a href=\"${svg%.svg}/index.html\">$svg</a>: $(sed -n 2p "$report/${svg%.svg}/report.txt" 2>/dev/null)</li>"
+        fi
+    done
+    echo '</ul>'
+} > "$report/index.html"
+echo "pre-commit: map differences: $report/index.html" >&2
 
 git add "$root/holidays.html" "$root/holidays-kaart.svg" "$root/holidays-kaart.pdf" "$root/holidays-complete.svg" "$root"/route-*.svg

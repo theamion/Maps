@@ -42,7 +42,7 @@ So for every point this script:
 
 It only ADDS "OSM ..." columns to the Points tab - PositionOnEdge and every
 other existing column are left untouched. By default it reads and writes
-junctions_topology_v6.xlsx next to this script (in place); re-running
+maps.db in the repository (in place); re-running
 refills those columns instead of adding a second set. mapmaking.py uses
 'OSM DistanceFromStart (km)' for the distances between fuel stations in
 the route diagram.
@@ -67,7 +67,7 @@ Usage:
     python3 osm_point_leg_distances.py
 
     # only fuel stations (the default), small test run into a copy first:
-    python3 osm_point_leg_distances.py --output test.xlsx --cache test_cache.json --limit 5
+    python3 osm_point_leg_distances.py --output test.db --cache test_cache.json --limit 5
 
     # every point type instead of just tankstations:
     python3 osm_point_leg_distances.py --cache osm_point_leg_cache_all.json --category ""
@@ -81,12 +81,13 @@ import time
 from collections import defaultdict
 
 import requests
-from openpyxl import load_workbook
 
 from osm_local import DEFAULT_EXTRACTS_DIR, GeofabrikLocal
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the repository
+from holidaymap.db import DEFAULT_DB, open_data  # noqa: E402
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_XLSX = os.path.join(SCRIPT_DIR, "junctions_topology_v6.xlsx")
+SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository
 DEFAULT_CACHE = os.path.join(SCRIPT_DIR, "osm_point_leg_cache.json")
 RETRY_STATUSES = ("ERROR", "SEGMENT_UNREACHABLE")
 
@@ -370,7 +371,7 @@ def process_edge(edge_id, seg, pts, junctions, session, local, radii_m, osrm_del
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--xlsx", default=DEFAULT_XLSX)
+    ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--output", default=None,
                     help="workbook to write the OSM columns to (default: the --xlsx workbook itself)")
     ap.add_argument("--cache", default=DEFAULT_CACHE)
@@ -394,7 +395,7 @@ def main():
     ap.add_argument("--limit", type=int, default=None, help="only process the first N edges (for testing)")
     args = ap.parse_args()
     if args.output is None:
-        args.output = args.xlsx
+        args.output = args.db
 
     radii_m = [int(float(r) * 1000) for r in args.radii_km.split(",")]
 
@@ -404,7 +405,7 @@ def main():
             cache = json.load(f)
         print(f"Cache geladen: {len(cache)} punten al eerder verwerkt.")
 
-    wb = load_workbook(args.xlsx, data_only=True)
+    wb = open_data(args.db)
 
     junctions = {}
     for row in wb["Junctions"].iter_rows(min_row=2, values_only=True):
@@ -479,7 +480,7 @@ def main():
             time.sleep(args.batch_pause)
 
     # --- write output workbook with new, additive columns ---
-    wb_out = load_workbook(args.xlsx)
+    wb_out = open_data(args.db)
     ws_out = wb_out["Points"]
     headers = ["OSM DistanceFromStart (km)", "OSM leg from prev (km)", "OSM leg to next (km)",
                "OSM leg status", "OSM leg detail", "OSM snap status", "OSM snap lat", "OSM snap lon",

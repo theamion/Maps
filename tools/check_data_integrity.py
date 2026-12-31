@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone referential-integrity checker for junctions_topology_v6.xlsx.
+"""Standalone referential-integrity checker for maps.db.
 
 Independent of mapmaking.py's render pipeline on purpose: a rendering bug
 only shows up if you happen to look at the right spot on the map (that's
@@ -8,15 +8,16 @@ river chain instead of a river bridge). This script instead walks every
 cross-sheet reference in the workbook and reports every broken one in one
 pass, so a mistake is caught by running a check, not by spotting a glitch.
 
-Usage: python3 check_data_integrity.py [path-to-xlsx]
+Usage: python3 check_data_integrity.py [path-to-db]
 Exits 1 if any error was found, 0 otherwise (warnings never affect the exit code).
 """
 import math
 import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the repository
+from holidaymap.db import DEFAULT_DB, open_data  # noqa: E402
 
-from openpyxl import load_workbook
 
-DEFAULT_XLSX = "junctions_topology_v6.xlsx"
 
 
 def sheet_rows(wb, name):
@@ -202,8 +203,8 @@ def check_ambiguous_one_sided_points(wb, warnings, near_km=0.3):
 
 
 def main():
-    xlsx_path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_XLSX
-    wb = load_workbook(xlsx_path, data_only=True)
+    db_path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_DB
+    wb = open_data(db_path)
     errors = []
     warnings = []
 

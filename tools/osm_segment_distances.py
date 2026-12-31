@@ -31,7 +31,7 @@ each segment:
 
 It never overwrites the Distance (km) column: it only ADDS new columns
 (OSRM route distance, delta vs. current, delta %) to the Segments tab of
-the workbook (by default junctions_topology_v6.xlsx next to this script,
+the workbook (by default maps.db in the repository,
 written in place), so you can review and decide which segments to
 correct. Re-running refills those columns instead of adding new ones.
 
@@ -50,7 +50,7 @@ Usage:
     python3 osm_segment_distances.py --apply
 
     # small test run first, into a copy:
-    python3 osm_segment_distances.py --output test.xlsx --cache test_seg_cache.json --limit 10
+    python3 osm_segment_distances.py --output test.db --cache test_seg_cache.json --limit 10
 """
 import argparse
 import json
@@ -59,10 +59,11 @@ import os
 import time
 
 import requests
-from openpyxl import load_workbook
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the repository
+from holidaymap.db import DEFAULT_DB, open_data  # noqa: E402
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_XLSX = os.path.join(SCRIPT_DIR, "junctions_topology_v6.xlsx")
+SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository
 DEFAULT_CACHE = os.path.join(SCRIPT_DIR, "osm_segment_cache.json")
 
 OSRM_SERVERS = [
@@ -192,7 +193,7 @@ def measure_segment(ju_from, ju_to, session):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--xlsx", default=DEFAULT_XLSX)
+    ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--output", default=None,
                     help="workbook to write the OSRM columns to (default: the --xlsx workbook itself)")
     ap.add_argument("--cache", default=DEFAULT_CACHE)
@@ -205,7 +206,7 @@ def main():
                          "(the column mapmaking.py uses)")
     args = ap.parse_args()
     if args.output is None:
-        args.output = args.xlsx
+        args.output = args.db
 
     cache = {}
     if os.path.exists(args.cache):
@@ -213,7 +214,7 @@ def main():
             cache = json.load(f)
         print(f"Cache geladen: {len(cache)} segmenten al eerder opgezocht.")
 
-    wb = load_workbook(args.xlsx, data_only=True)
+    wb = open_data(args.db)
     jws = wb["Junctions"]
     junctions = {}
     for row in jws.iter_rows(min_row=2, values_only=True):
@@ -265,7 +266,7 @@ def main():
             time.sleep(args.batch_pause)
 
     # --- write output workbook with new, additive columns ---
-    wb_out = load_workbook(args.xlsx)
+    wb_out = open_data(args.db)
     ws_out = wb_out["Segments"]
     headers = ["OSRM status", "OSRM route afstand (km)", "Delta vs huidige Distance (km)", "Delta (%)",
                "Hemelsbreed (km)", "OSRM / hemelsbreed", "OSRM opmerking"]

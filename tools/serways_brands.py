@@ -41,7 +41,7 @@ re-fetched.
 
 Usage:
     python3 serways_brands.py
-    python3 serways_brands.py --limit 10 --output test.xlsx
+    python3 serways_brands.py --limit 10 --output test.db
 """
 import argparse
 import json
@@ -51,12 +51,13 @@ import time
 import unicodedata
 import urllib.request
 
-from openpyxl import load_workbook
 
-import map_icons
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the repository
+from holidaymap.db import DEFAULT_DB, open_data  # noqa: E402
+from holidaymap import map_icons  # noqa: E402
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_XLSX = os.path.join(SCRIPT_DIR, "junctions_topology_v6.xlsx")
+SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository
 DEFAULT_CACHE = os.path.join(SCRIPT_DIR, "serways_cache.json")
 SITEMAP_URL = "https://www.serways.de/standort-sitemap.xml"
 DIRS = ("ost", "west", "nord", "sued")
@@ -164,7 +165,7 @@ def format_brand_text(by_slug_dir, field):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--xlsx", default=DEFAULT_XLSX)
+    ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--output", default=None, help="write to a copy instead of overwriting --xlsx")
     ap.add_argument("--cache", default=DEFAULT_CACHE)
     ap.add_argument("--delay", type=float, default=0.4, help="seconds between page fetches")
@@ -174,13 +175,13 @@ def main():
     opener = urllib.request.build_opener()
     cache = json.load(open(args.cache, encoding='utf-8')) if os.path.exists(args.cache) else {}
 
-    wb = load_workbook(args.xlsx)
+    wb = open_data(args.db)
     ws = wb["Points"]
     header = [c.value for c in ws[1]]
     idx = {h: i for i, h in enumerate(header)}
     for col in ("Point ID", "Name", "Category"):
         if col not in idx:
-            raise SystemExit(f"Column '{col}' not found in the Points tab of {args.xlsx}")
+            raise SystemExit(f"Column '{col}' not found in the Points tab of {args.db}")
 
     print("Fetching the serways.de station list...")
     base_to_variants = load_slug_index(opener)
@@ -231,7 +232,7 @@ def main():
             ws.cell(row=r, column=food_col, value=food_text)
             updated += 1
 
-    out_path = args.output or args.xlsx
+    out_path = args.output or args.db
     wb.save(out_path)
     print(f"Wrote '{col_name}' for {updated} points -> {out_path}")
 

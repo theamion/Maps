@@ -25,10 +25,11 @@ import os
 import time
 
 import requests
-from openpyxl import load_workbook
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the repository
+from holidaymap.db import DEFAULT_DB, open_data  # noqa: E402
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-XLSX = os.path.join(HERE, 'junctions_topology_v6.xlsx')
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository
 H = {"User-Agent": "holiday-route-db-city-sides/1.0 (personal hobby project)"}
 PREFILTER_KM = 25.0
 NEAR_KM = 12.0
@@ -79,10 +80,10 @@ def osrm_geometry(a, b):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--xlsx', default=XLSX)
+    ap.add_argument('--db', default=DEFAULT_DB)
     ap.add_argument('--dry-run', action='store_true')
     args = ap.parse_args()
-    wb = load_workbook(args.xlsx)
+    wb = open_data(args.db)
     jws, sws, cws = wb['Junctions'], wb['Segments'], wb['City Labels']
     jh = [c.value for c in jws[1]]
     junc = {r[0]: (r[jh.index('Latitude')], r[jh.index('Longitude')])
@@ -168,8 +169,8 @@ def main():
         print(f"{name}: {' '.join(sides) or '-'}")
         row[ch.index('Kant')].value = ' '.join(sides) or None
     if not args.dry_run:
-        wb.save(args.xlsx)
-        print('opgeslagen in', args.xlsx)
+        wb.save(args.db)
+        print('opgeslagen in', args.db)
 
 
 if __name__ == '__main__':

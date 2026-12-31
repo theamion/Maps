@@ -19,7 +19,7 @@ import mimetypes
 import os
 import re
 
-ICONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'icons')
+ICONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'icons')
 
 _NARROW = set("iljtfrI.,:;'|!()[]- ")
 _WIDE = set("mwMW@%&")
