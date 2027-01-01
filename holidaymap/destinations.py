@@ -139,6 +139,10 @@ MAP_DESTINATIONS = [
     # Valkenburg: the A2 to Kruisdonk, the A79 to exit Valkenburg, up the Cauberg
     dict(key='cauberg', label='Landal Cauberg', sym='Ca', start='Vught', to='Landal Cauberg'),
     dict(key='roche', label='La Roche-en-Ardenne', sym='LR', start='Vught', to='La Roche-en-Ardenne'),
+    # See im Paznaun: Füssen, the Fernpass, the A12 to Zams-Landeck and back west on the S16 to exit
+    # Pians (8), the B188 Paznauntalstraße past Kappl; or the A96 past Lindau and over the Arlberg
+    dict(key='see', label='See (Paznaun)', sym='Sp', start='Vught', to='See',
+         alternatives=[['Lindau']]),                                  # Bregenz, Arlberg (S16)
     # Nationales Automuseum - The Loh Collection (Dietzhölztal-Ewersbach): the A45 to exit 23 Wilnsdorf,
     # the L722 past Netphen-Deuz and the L1571 to Ewersbach
     dict(key='automuseum', label='Nationales Automuseum', sym='NA', start='Vught', to='Nationales Automuseum'),
@@ -163,7 +167,7 @@ DESTINATION_GROUPS = [
                   'ho', 'brighton', 'southleigh']),
     dict(key='misc', label='Miscellaneous', sym='MI', default=False,
          members=['oldeouwer', 'roma', 'berlijn', 'berlijnborne', 'coffeeride', 'roche', 'gent', 'voconce',
-                  'valgardena', 'alpedhuez']),
+                  'valgardena', 'alpedhuez', 'see']),
 ]
 
 
