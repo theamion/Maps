@@ -133,7 +133,10 @@ def cached(step, inputs, compute):
     buf = io.StringIO()
     with contextlib.redirect_stderr(_Tee(sys.stderr, buf)):
         result = compute()
-    printed = buf.getvalue()
+    # the warnings, not the progress lines (they carry the time they were
+    # written, and the step's own 'uit de cache' line says enough)
+    printed = ''.join(line for line in buf.getvalue().splitlines(keepends=True)
+                      if not line.startswith('['))
     _memory[k] = (result, printed)
     stats['miss'] += 1
     try:

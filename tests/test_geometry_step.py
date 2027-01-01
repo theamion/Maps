@@ -132,6 +132,18 @@ class CacheTest(unittest.TestCase):
             cache.cached('t', {'n': 1}, noisy)
         self.assertEqual(err.getvalue().count('does not cross its road'), 2)
 
+    def test_progress_lines_are_not_printed_again(self):
+        import io
+        import sys
+        def step():
+            print('[05:00:00 +1:00 50MB] kaart (html): grenslijnen: 0 uit de cache', file=sys.stderr)
+            return 1
+        err = io.StringIO()
+        with mock.patch.object(sys, 'stderr', err):
+            cache.cached('t', {'p': 1}, step)
+            cache.cached('t', {'p': 1}, step)
+        self.assertEqual(err.getvalue().count('grenslijnen'), 1)
+
     def test_off_computes_every_time(self):
         calls = []
         with mock.patch.object(cache, 'ENABLED', False):
