@@ -8,6 +8,8 @@
     /latest/<file>     a file of the latest good build (svg, pdf, report/...)
     /builds/<id>/...   a file of an older build
     /logo.svg ...      the app's logo and icons (webapp/static/, STATIC_FILES)
+    /api/traffic       jams, accidents and closures (webapp/traffic.py); ?lat=&lon= on a trip
+    /api/trip          the trip: GET it (and the destinations), POST {"dest": key|null}
     POST /build        start a build (as after a commit)
 
 Only the standard library. Made to grow: a page is a function in PAGES.
@@ -22,11 +24,13 @@ import subprocess
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from webapp import build as B
+from webapp.traffic import Traffic
 
 PORT = 8771
+TRAFFIC = Traffic(lambda: os.path.realpath(os.path.join(B.LATEST, 'maps.db')), os.path.join(B.STATE, 'trip.json'))
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 # the icons of every page: svg for browsers that take it, png for Safari and the
 # iPhone home screen (which otherwise shows the title's first letter), the manifest
@@ -36,6 +40,19 @@ ICON = ('<link rel="icon" type="image/svg+xml" href="/logo.svg">'
         '<link rel="manifest" href="/manifest.webmanifest">'
         '<meta name="apple-mobile-web-app-title" content="Vakantiekaart">'
         '<meta name="theme-color" content="#1f4e9c">')
+# a reload button over the map: the home-screen app (display: standalone) has
+# no browser bar to reload with; a long press opens the builds page
+RELOAD = ('<style>#app-reload{position:fixed;z-index:50;top:calc(8px + env(safe-area-inset-top));'
+          'left:calc(8px + env(safe-area-inset-left));width:40px;height:40px;border-radius:20px;'
+          'border:1px solid #9AA9C2;background:rgba(255,255,255,.92);color:#1B3A6B;font-size:22px;'
+          'line-height:38px;text-align:center;padding:0;box-shadow:0 2px 6px rgba(0,0,0,.2);cursor:pointer}'
+          '#app-reload:active{background:#EEF3FB}</style>'
+          '<button id="app-reload" title="Kaart verversen (lang drukken: builds)" aria-label="Kaart verversen">'
+          '&#8635;</button><script>(function(){var b=document.getElementById("app-reload"),t=null,long=false;'
+          'b.addEventListener("pointerdown",function(){long=false;t=setTimeout(function(){long=true;'
+          'location.href="/status"},700)});'
+          'b.addEventListener("pointerup",function(){clearTimeout(t);if(!long)location.reload()});'
+          'b.addEventListener("pointerleave",function(){clearTimeout(t)})})();</script>')
 STATIC_FILES = {'logo.svg', 'logo-app.svg', 'apple-touch-icon.png', 'favicon-32.png', 'favicon.ico',
                 'icon-192.png', 'icon-512.png', 'manifest.webmanifest'}
 
@@ -155,6 +172,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_json(self, data, code=200):
+        return self.send_text(json.dumps(data, ensure_ascii=False), 'application/json', code)
+
     def send_file(self, path):
         ctype = mimetypes.guess_type(path)[0] or 'application/octet-stream'
         if path.endswith('.log'):
@@ -175,7 +195,11 @@ class Handler(BaseHTTPRequestHandler):
             page = f.read()
         if '<head>' in page and 'rel="apple-touch-icon"' not in page:
             # the icons, and the sign for the map to follow the location from the start
-            page = page.replace('<head>', '<head>' + ICON + '<meta name="auto-gps" content="1">', 1)
+            page = page.replace('<head>', '<head>' + ICON + '<meta name="auto-gps" content="1">'
+                                '<meta name="traffic-api" content="/api/traffic">', 1)
+        if '</body>' in page and 'id="app-reload"' not in page:
+            i = page.rindex('</body>')
+            page = page[:i] + RELOAD + page[i:]
         return self.send_text(page)
 
     def build_file(self, build_dir, rest):
@@ -204,6 +228,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_file(os.path.join(STATIC, name))
             if path == '/status':
                 return self.send_text(page_status())
+            if path == '/api/traffic':
+                q = parse_qs(urlsplit(self.path).query)
+                try:
+                    lat, lon = float(q['lat'][0]), float(q['lon'][0])
+                except (KeyError, ValueError):
+                    lat = lon = None
+                return self.send_json(TRAFFIC.state(lat, lon))
+            if path == '/api/trip':
+                return self.send_json(TRAFFIC.trip_info())
             if path.startswith('/latest/'):
                 return self.build_file(B.LATEST, path[len('/latest/'):])
             if path.startswith('/builds/'):
@@ -224,12 +257,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        if urlsplit(self.path).path != '/build':
+        path = urlsplit(self.path).path
+        if path not in ('/build', '/api/trip'):
             return self.send_text('niet gevonden', 'text/plain', 404)
-        # only from this app's own page (a form post from elsewhere carries another Origin)
+        # only from this app's own pages (a post from elsewhere carries another Origin)
         origin = self.headers.get('Origin')
         if origin and urlsplit(origin).netloc != self.headers.get('Host'):
             return self.send_text('niet toegestaan', 'text/plain', 403)
+        if path == '/api/trip':
+            # {"dest": "<destination key>"} starts a trip, {"dest": null} ends it
+            try:
+                n = min(int(self.headers.get('Content-Length') or 0), 10000)
+                key = json.loads(self.rfile.read(n) or b'{}').get('dest')
+                return self.send_json(TRAFFIC.set_trip(key))
+            except (ValueError, KeyError, AttributeError):
+                return self.send_json({'error': 'onbekende bestemming'}, 400)
         subprocess.run(['systemctl', '--user', 'start', '--no-block', 'maps-build.service'])
         self.redirect('/status')
 

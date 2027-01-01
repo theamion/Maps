@@ -98,6 +98,23 @@ links all of them under **Weergave → Downloaden**.
   http://<tailscale address>:8771`, at
   https://theamion-aspire-v3-112p.tail1ccddb.ts.net/ (tailnet only; Tailscale
   keeps this after a restart; off with `tailscale serve --https=443 off`).
+- **Traffic** (`webapp/traffic.py`, `/api/traffic`): jams, accidents and
+  closures on the roads of the Gezinsvakantie routes, drawn on the web app's
+  map (🚧 button; tap a marker for the message). Sources: the Autobahn GmbH
+  (verkehr.autobahn.de, free, no key, no published limit; asked with ETag),
+  NDW (opendata.ndw.nu, CC0) and the Vlaams Verkeerscentrum (Modellicentie
+  Gratis Hergebruik) - Belgium only when a route passes it. Austria (ASFINAG)
+  needs a registration and is not included. One background thread fetches at
+  most every 5 minutes, with 2 seconds between requests, and only while the
+  map was opened in the last 30 minutes. The public page has no traffic layer.
+  Only what applies now: messages that start later, or whose periods
+  ("02.01.27 20:00 bis zum 03.01.27 05:00") do not include now, are left out.
+  Two modes, chosen with the 🧭 button or the chip at the top: **Overzicht**
+  (everything on the family routes) and **Reis naar ...** (a destination,
+  kept on the server in `~/.local/share/holiday-map/trip.json` so every
+  device sees it; `/api/trip`). On a trip the map shows that destination's
+  routes and only the messages between the GPS position (placed on the route,
+  within 15 km) and the destination, on the main route and the alternatives.
 - **Publishing** ("met een push"): `python3 tools/publish.py` copies the
   published files of the latest build into the repository and stages them,
   only when that build is of the current commit and data (`--force`
