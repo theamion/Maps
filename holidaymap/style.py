@@ -86,6 +86,7 @@ LABEL_PRIORITY = {'poi': -1, 'pas': 0, 'tankstation': 0, 'autohof': 0, 'tunnel':
 
 UNIT_PER_DEGREE = 10.0     # normalised-unit scale for Geography Lock / Max Move
 CANVAS_SCALE = 90.0        # px per normalised unit, for the final SVG
+BASE_CANVAS_SCALE = CANVAS_SCALE  # the html map's scale, also on paper for what is geometry
 BORDER_CROSSING_MIN_GAP = 0.25  # normalised units a border crossing keeps from the junction next to it
 
 TIER_STYLE = {

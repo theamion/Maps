@@ -10,6 +10,7 @@ from collections import defaultdict, deque
 
 from . import map_icons
 from .map_icons import text_width
+from . import cache as stage_cache
 from . import style
 from .borders import build_border_polylines
 from .colours import assign_road_colours, road_palette, shield_text_colour
@@ -88,6 +89,9 @@ from .markers import (
     star_svg,
 )
 from .network import (
+    HIDDEN_DESTINATIONS,
+    is_hidden,
+    visible_junction_ids,
     VALID_HIERARCHIES,
     dest_keys_of,
     exit_label,
@@ -131,6 +135,7 @@ from .routing import (
     route_river,
 )
 from .style import (
+    BASE_CANVAS_SCALE,
     BADGE_ZOOM_THRESHOLD,
     BASELINE,
     BORDER_BAND,
@@ -176,9 +181,11 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     # the canvas round what is drawn; with destinations left out (the
     # standard print) round the junctions that are left, not the borders
     # and coasts that run on beyond them
-    edge_nodes = [] if SKIPPED_DESTINATIONS else [p for p in border_node_pos.values() if p]
-    xs = [p[0] for p in pos.values()] + [p[0] for p in edge_nodes]
-    ys = [p[1] for p in pos.values()] + [p[1] for p in edge_nodes]
+    edge_nodes = [] if SKIPPED_DESTINATIONS or HIDDEN_DESTINATIONS else [p for p in border_node_pos.values() if p]
+    canvas_pts = [pos[j] for j in visible_junction_ids(junctions, segments) if j in pos] \
+        if HIDDEN_DESTINATIONS else list(pos.values())
+    xs = [p[0] for p in canvas_pts] + [p[0] for p in edge_nodes]
+    ys = [p[1] for p in canvas_pts] + [p[1] for p in edge_nodes]
     margin = 2.5
     minx, miny = min(xs)-margin, min(ys)-margin
     maxx, maxy = max(xs)+margin, max(ys)+margin
@@ -393,7 +400,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         poly = polylines.get(seg['edge_id'])
         if not poly or not pts_on_edge.get(seg['edge_id']):
             continue
-        length_px = sum(math.hypot(q[0]-p[0], q[1]-p[1]) for p, q in zip(poly, poly[1:])) * style.CANVAS_SCALE
+        # measured at the html map's scale on every medium: where a point is
+        # drawn along its road is geometry (the ridges hang on the passes),
+        # so it must be the same on paper
+        length_px = sum(math.hypot(q[0]-p[0], q[1]-p[1]) for p, q in zip(poly, poly[1:])) * BASE_CANVAS_SCALE
         clear = lambda jid: (TIER_STYLE.get((junctions.get(jid) or {}).get('tier'), TIER_STYLE['Medium'])['radius_px']
                              + POINT_END_CLEAR_PX)
         # river bridges stay exactly where they are: a river must end on its
@@ -406,6 +416,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     river_sampled_polys = []
     river_poly_by_ends = {}   # (from id, to id) -> its routed line
     river_named_polys = []    # (local river name, its routed line), for the name labels
+    river_full_polys, river_full_by_ends = [], {}   # the whole rivers, up to the bridges' middle
     road_polylines_list = list(polylines.values())
     progress('rivieren')
     # one obstacle grid for the A* fallback in route_river/route_border:
@@ -706,11 +717,28 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                   + ", ".join(f"{f}->{t} {d:.1f}s" for d, f, t in slow[:5]), file=sys.stderr, flush=True)
             return routed, bad, grid
 
-        routed, bad, route_grid = route_all(set())
-        if bad:
-            routed2, bad2, grid2 = route_all(set(bad))
-            if sum(map(len, bad2.values())) < sum(map(len, bad.values())):
-                routed, bad, route_grid = routed2, bad2, grid2
+        def route_rivers():
+            """every river stretch, (its index in segs_in, its line), in
+            routing order, and the rules they still break"""
+            routed, bad, _grid = route_all(set())
+            if bad:
+                routed2, bad2, _grid2 = route_all(set(bad))
+                if sum(map(len, bad2.values())) < sum(map(len, bad.values())):
+                    routed, bad = routed2, bad2
+            index = {id(sg): i for i, sg in enumerate(segs_in)}
+            return [(index[id(seg)], sampled) for seg, sampled in routed], dict(bad)
+
+        # kept by what went into it (holidaymap/cache.py): the same for every
+        # medium, and for a build whose roads and rivers didn't change
+        routed_i, bad = stage_cache.cached('rivieren', {
+            'obstacles': river_obstacles, 'roads': polylines,
+            'segments': segs_in, 'pos': river_pos, 'bridges': bridge_tangent,
+        }, route_rivers)
+        routed = [(segs_in[i], sampled) for i, sampled in routed_i]
+        # the whole river, up to the middle of each bridge: what the
+        # ridges and borders keep clear of (see to_bar_end below)
+        river_full_polys = [sampled for _seg, sampled in routed]
+        river_full_by_ends = {(seg['from'], seg['to']): sampled for seg, sampled in routed}
         if os.environ.get('MAPS_RIVER_DEBUG'):
             # for inspecting the stretches that break a rule: every river
             # node's place on the SVG, and the messages
@@ -770,7 +798,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                                        if jid in pos and jid not in r_nodes
                                        and junctions[jid].get('jtype') != 'Tripoint')
                    for line in ([(x - 0.09, y), (x + 0.09, y)], [(x, y - 0.09), (x, y + 0.09)])]
-        r_obstacles = road_polylines_list + r_marks + river_sampled_polys
+        r_obstacles = road_polylines_list + r_marks + river_full_polys
         r_grid, r_near = ObstacleGrid(), ObstacleGrid()
         for poly in r_obstacles:
             r_grid.add(poly)
@@ -793,7 +821,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             if route_crossings(sampled, road_polylines_list + r_marks, [a, b]):
                 print(f"ridge {seg['from']} -> {seg['to']}: crosses a road outside its passes/tunnels",
                       file=sys.stderr)
-            if route_crossings(sampled, river_sampled_polys, [a, b]):
+            if route_crossings(sampled, river_full_polys, [a, b]):
                 print(f"ridge {seg['from']} -> {seg['to']}: crosses a river (a river can't cross a ridge)",
                       file=sys.stderr)
             for node, p, at_start in ((seg['from'], a, True), (seg['to'], b, False)):
@@ -833,21 +861,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     else:
         river_sampled_polys_and_ridges = river_sampled_polys
 
-    avoid_polys = road_polylines_list + river_sampled_polys
+    # borders keep clear of the whole river, up to its bridges (not of the
+    # river as drawn, which stops at the end of each bridge's bar: that
+    # depends on the medium's scale, the borders must not)
+    avoid_polys = road_polylines_list + river_full_polys
     progress('grenzen routeren')
-    # borders keep their distance from everything, so they get their own grid
-    # with every line widened by BORDER_CLEARANCE
-    border_grid = ObstacleGrid()
-    for poly in avoid_polys:
-        border_grid.add(poly, margin=BORDER_CLEARANCE)
     border_svg_paths = []
     river_border_svg_paths = []
-    # borders must also never cross or run alongside EACH OTHER (only roads/
-    # rivers were avoided before) - grows as each border line is routed, so
-    # later ones avoid every line already drawn; only the segment's own two
-    # endpoints (skip_near) are allowed to touch, e.g. a shared border-
-    # crossing junction or tripoint two lines legitimately meet at.
-    border_drawn_polys = []
     is_coast = lambda seg: 'zee' in str(seg.get('pair') or '').lower()
     tripoint_ids = {bnid for bnid, info in border_data.get('info', {}).items() if info['type'] == 'Tripoint'}
 
@@ -866,7 +886,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     node_river = {bnid: info.get('river') for bnid, info in border_data.get('info', {}).items()}
     river_borders = {}        # id(seg) -> the river line, from its From node
     river_adj = defaultdict(list)
-    for (ra_, rb_), poly in river_poly_by_ends.items():
+    for (ra_, rb_), poly in river_full_by_ends.items():
         if len(poly) >= 2:
             river_adj[ra_].append((rb_, poly))
             river_adj[rb_].append((ra_, list(reversed(poly))))
@@ -925,8 +945,50 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         bearing = math.degrees(math.atan2(dy, dx))
         return sorted(['E', 'S', 'W', 'N'], key=lambda c: cardinal_distance(bearing, c))
 
-    tripoint_routes = {}  # id(seg) -> (route, origin)
-    for tp_id, entries in by_tripoint.items():
+    border_segs = border_data.get('segments', [])
+    seg_index = {id(seg): i for i, seg in enumerate(border_segs)}
+
+    def route_borders():
+        """every border line that is not a river, by its index in
+        border_segs: in map units, the same for every medium"""
+        # borders keep their distance from everything, so they get their own
+        # grid with every line widened by BORDER_CLEARANCE
+        border_grid = ObstacleGrid()
+        for poly in avoid_polys:
+            border_grid.add(poly, margin=BORDER_CLEARANCE)
+        # borders must also never cross or run alongside EACH OTHER (only
+        # roads/rivers were avoided before) - grows as each border line is
+        # routed, so later ones avoid every line already drawn; only the
+        # segment's own two endpoints (skip_near) are allowed to touch, e.g.
+        # a shared border-crossing junction or tripoint two lines meet at.
+        border_drawn_polys = []
+        tripoint_routes = route_tripoints(border_grid, border_drawn_polys)
+        routes = {}
+        for i, seg in enumerate(border_segs):
+            a, b = border_node_pos.get(seg['from']), border_node_pos.get(seg['to'])
+            if not a or not b or id(seg) in river_borders:
+                continue
+            if id(seg) in tripoint_routes:
+                route, origin = tripoint_routes[id(seg)]
+                if origin != a:
+                    route = list(reversed(route))
+            else:
+                t_b = time.perf_counter()
+                route = route_border(a, b, avoid_polys, border_drawn_polys, border_grid)
+                if time.perf_counter() - t_b > 60:
+                    progress(f"grens {seg['from']} -> {seg['to']} kostte {time.perf_counter() - t_b:.0f} s")
+                border_drawn_polys.append(route)
+                border_grid.add(route, margin=BORDER_CLEARANCE, hard=True)
+            routes[i] = route
+        return routes
+
+    def route_tripoints(border_grid, border_drawn_polys):
+        tripoint_routes = {}  # id(seg) -> (route, origin)
+        for tp_id, entries in by_tripoint.items():
+            route_tripoint(entries, border_grid, border_drawn_polys, tripoint_routes)
+        return tripoint_routes
+
+    def route_tripoint(entries, border_grid, border_drawn_polys, tripoint_routes):
         # rank every entry by how confident its own best cardinal match is
         # (smallest angular distance to its nearest cardinal), then assign
         # directions most-confident-first - a segment that's nearly due
@@ -956,24 +1018,23 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             border_drawn_polys.append(candidate)
             border_grid.add(candidate, margin=BORDER_CLEARANCE, hard=True)
 
+    # routing the borders is the slowest step of the build: its result is
+    # kept by what went into it (holidaymap/cache.py), so the print maps
+    # take the lines of the html map, and a build whose roads, rivers and
+    # border nodes didn't change takes them from an earlier build
+    routed_borders = stage_cache.cached('grenzen', {
+        'avoid': avoid_polys,
+        'segments': [(seg['from'], seg['to'], seg.get('pair')) for seg in border_segs],
+        'nodes': border_node_pos,
+        'tripoints': tripoint_ids,
+        'rivers': sorted(seg_index[k] for k in river_borders),
+    }, route_borders)
     border_routes = []         # (segment, route) - for the land colours and the country names
-    for seg in border_data.get('segments', []):
+    for i, seg in enumerate(border_segs):
         a, b = border_node_pos.get(seg['from']), border_node_pos.get(seg['to'])
         if not a or not b:
             continue
-        if id(seg) in river_borders:
-            route = river_borders[id(seg)]
-        elif id(seg) in tripoint_routes:
-            route, origin = tripoint_routes[id(seg)]
-            if origin != a:
-                route = list(reversed(route))
-        else:
-            t_b = time.perf_counter()
-            route = route_border(a, b, avoid_polys, border_drawn_polys, border_grid)
-            if time.perf_counter() - t_b > 60:
-                progress(f"grens {seg['from']} -> {seg['to']} kostte {time.perf_counter() - t_b:.0f} s")
-            border_drawn_polys.append(route)
-            border_grid.add(route, margin=BORDER_CLEARANCE, hard=True)
+        route = river_borders[id(seg)] if id(seg) in river_borders else routed_borders[i]
         border_routes.append((seg, route))
         d = "M " + " L ".join(f"{X(x):.1f} {Y(y):.1f}" for x, y in route)
         # a country border: a violet dash-dot line on a pale violet band
@@ -1055,6 +1116,31 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     parts.extend(river_svg_paths)
     parts.extend(ridge_svg_paths)
     parts.extend(river_border_svg_paths)
+
+    if HIDDEN_DESTINATIONS:
+        # the standard print: what only exists for the destinations left
+        # out is not drawn (gate_wrap drops it) and takes no room from the
+        # labels - every line above, and the shape of every road, is that of
+        # the complete map; only what is shown and where its labels go differ
+        seg_hidden = {sg['edge_id'] for sg in segments if is_hidden(seg_gate.get(sg['edge_id']))}
+        seg_dest_all = {sg['edge_id']: sg.get('dest', set()) for sg in segments}
+
+        def city_hidden(c):
+            edges = [eid for eid, _sd, _km in c.get('sides', []) if eid in seg_zoom]
+            if not c.get('dest') and not (edges and all(seg_dest_all.get(e) for e in edges)):
+                return False
+            return is_hidden(c.get('dest') or frozenset().union(*(seg_dest_all[e] for e in edges)))
+        cities = [c for c in cities or [] if not city_hidden(c)]
+        segments = [sg for sg in segments if sg['edge_id'] not in seg_hidden]
+        polylines = {e: p for e, p in polylines.items() if e not in seg_hidden}
+        road_labels = {e: v for e, v in road_labels.items() if e not in seg_hidden}
+        keep_j = set(visible_junction_ids(junctions, segments))
+        junctions = {jid: j for jid, j in junctions.items() if jid in keep_j}
+        points = [p for p in points if p['edge_id'] not in seg_hidden]
+        pois = [poi for poi in pois or []
+                if not is_hidden(poi.get('dest') or seg_gate.get(poi.get('edge_id')))]
+        river_named_polys = [t for t in river_named_polys if not (t[2] and is_hidden(t[2][2]))]
+        ridge_named_polys = [t for t in ridge_named_polys if not (t[2] and is_hidden(t[2][2]))]
 
     # --- label pre-pass ---------------------------------------------------
     # Junction labels are placed first (Large tier first, as before), then
@@ -1259,6 +1345,10 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     for seg_b, route in border_routes:
         if is_coast(seg_b) or len(route) < 2:
             continue
+        binfo_ = border_data.get('info', {})
+        if is_hidden(binfo_.get(seg_b['from'], {}).get('dest', set())
+                     | binfo_.get(seg_b['to'], {}).get('dest', set())):
+            continue      # a border only there for destinations left out
         screen = [(X(x), Y(y)) for x, y in route]
         legs = [(math.hypot(q[0] - p_[0], q[1] - p_[1]), p_, q) for p_, q in zip(screen, screen[1:])]
         total = sum(L for L, _a, _b in legs)

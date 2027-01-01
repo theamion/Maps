@@ -71,12 +71,37 @@ def zoom_wrap(svg, level, extra='', gate=None):
     return gate_wrap(f'<g class="{cls}">{svg}</g>' if cls and svg else svg, gate)
 
 
+# destinations that are in the data and in every line's shape, but not
+# drawn: the standard print (mapmaking.py --print-default-groups) shows only
+# the default ones, on the lines of the complete map
+HIDDEN_DESTINATIONS = set()
+
+
+def is_hidden(keys):
+    """something that only exists for destinations (keys) all of which are
+    hidden"""
+    return bool(keys) and set(keys) <= HIDDEN_DESTINATIONS
+
+
+def visible_junction_ids(junctions, segments):
+    """the junctions still drawn when HIDDEN_DESTINATIONS are left out: the
+    ends of every segment that is not hidden, and junctions on no segment
+    that aren't hidden themselves"""
+    on_seg = {j for sg in segments for j in (sg['from'], sg['to'])}
+    shown = {j for sg in segments if not is_hidden(sg.get('dest')) for j in (sg['from'], sg['to'])}
+    return [jid for jid, j in junctions.items()
+            if jid in shown or (jid not in on_seg and not is_hidden(dest_keys_of(j.get('dest_only'))))]
+
+
 def gate_wrap(svg, keys):
     """svg that only exists for some destinations ("Alleen voor
     bestemming"): hidden at every zoom stage unless one of `keys` is
-    switched on (the page's .dx / .dx-<key> rules; on paper it shows)."""
+    switched on (the page's .dx / .dx-<key> rules; on paper it shows).
+    Not there at all when all of them are HIDDEN_DESTINATIONS."""
     if not keys or not svg:
         return svg
+    if is_hidden(keys):
+        return ''
     return f'<g class="dx {" ".join(f"dx-{k}" for k in sorted(keys))}">{svg}</g>'
 
 

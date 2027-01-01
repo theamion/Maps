@@ -92,7 +92,7 @@ rm -rf "$report"; mkdir -p "$report"
         if git cat-file -e "HEAD:$svg" 2>/dev/null; then
             git show "HEAD:$svg" > "$report/old-$svg"
             nice python3 "$root/tools/visual_diff.py" "$report/old-$svg" "$root/$svg" "$report/${svg%.svg}" \
-                --title "$svg" >&2 2>>"$log" || echo "pre-commit: visual comparison of $svg failed" >&2
+                --title "$svg" --cache-dir "$root/.build-cache/visual" >&2 2>>"$log" || echo "pre-commit: visual comparison of $svg failed" >&2
             rm -f "$report/old-$svg"
             echo "<li><a href=\"${svg%.svg}/index.html\">$svg</a>: $(sed -n 2p "$report/${svg%.svg}/report.txt" 2>/dev/null)</li>"
         fi

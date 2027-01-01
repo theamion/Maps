@@ -29,6 +29,7 @@ import argparse
 import json
 import os
 
+from . import cache as stage_cache
 from .data import workbook_without_destinations
 from .destinations import (
     DEFAULT_FROM,
@@ -42,7 +43,7 @@ from .destinations import (
     slug,
 )
 from .layout import TUBE_ANGLES_RELAXED
-from .network import DEST_ONLY_COLUMN
+from .network import DEST_ONLY_COLUMN, HIDDEN_DESTINATIONS
 from .page import build_graph_page, combine_pages, route_svg_standalone
 from .printmap import PAPER_SIZES_MM, build_print_svg
 from .progress import PROGRESS_STAGE, progress
@@ -54,6 +55,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--db', dest='db', default=DEFAULT_DB, help='the map data (SQLite, see holidaymap/db.py)')
     ap.add_argument('--output', default=DEFAULT_OUTPUT, help='output HTML file (overwritten)')
+    ap.add_argument('--no-cache', action='store_true',
+                    help='compute everything afresh, without the build cache (holidaymap/cache.py)')
 
     mg = ap.add_argument_group('map tab')
     mg.add_argument('--map-title', default='Holidays Schematic Map')
@@ -123,6 +126,8 @@ def main():
                     help='also write each route in ROUTE_SVGS as a standalone SVG (route-<from>-<to>.svg) '
                          'into this folder')
     args = ap.parse_args()
+    if args.no_cache:
+        stage_cache.ENABLED = False
     def dest_keys(values, option):
         keys = {k.strip() for v in values for k in v.split(',') if k.strip()}
         unknown = keys - {d['key'] for d in MAP_DESTINATIONS}
@@ -149,18 +154,22 @@ def main():
                                     tube_style_hierarchies=tube_style)
 
     def print_version(extra_skip):
-        """the print SVG, without the destinations in extra_skip as well"""
+        """the print SVG, without the destinations in extra_skip as well:
+        those are hidden, not left out of the data, so every line has the
+        shape it has on the complete map (and comes from the build cache)"""
         saved = set(SKIPPED_DESTINATIONS)
         SKIPPED_DESTINATIONS.update(extra_skip)
+        HIDDEN_DESTINATIONS.update(extra_skip)
         try:
             return build_print_svg(
-                source=workbook_without_destinations(args.db, extra_skip) if extra_skip else args.db,
+                source=args.db,
                 title=args.map_title, tube_angles=tube_angles,
                 tube_style_hierarchies=tube_style, paper=args.print_paper, orientation=args.print_orientation,
                 text_scale=args.print_text_scale, canvas_scale=args.print_canvas_scale)[0]
         finally:
             SKIPPED_DESTINATIONS.clear()
             SKIPPED_DESTINATIONS.update(saved)
+            HIDDEN_DESTINATIONS.clear()
 
     complete_svg = None
     if args.print_svg_complete:
@@ -228,4 +237,6 @@ def main():
 
     print(json.dumps({'output': args.output, 'map': map_stats, 'routes': route_stats},
                      indent=2, default=str, ensure_ascii=False))
+    if stage_cache.ENABLED:
+        progress(f"build cache: {stage_cache.stats['hit']} stap(pen) uit de cache, {stage_cache.stats['miss']} berekend")
     progress('klaar')

@@ -68,10 +68,35 @@ def label_changes(old, new, min_move):
     return moved, added, removed
 
 
-def render(svg_bytes, scale):
-    import cairosvg
+RENDER_CACHE = None   # --cache-dir: renderings kept by the svg's hash
+RENDER_KEEP = 4
+
+
+def render(svg_bytes, width):
+    """the whole svg as an RGB image `width` pixels wide. Rendering a 4A0
+    map takes minutes, so with RENDER_CACHE set a rendering is kept: the new
+    map of this commit is the old map of the next one."""
+    import hashlib
     from PIL import Image
-    png = cairosvg.svg2png(bytestring=svg_bytes, scale=scale, background_color='white')
+    Image.MAX_IMAGE_PIXELS = None          # a 4A0 map is big on purpose
+    path = None
+    if RENDER_CACHE:
+        h = hashlib.sha256(svg_bytes + b'|%d' % int(width)).hexdigest()[:24]
+        path = os.path.join(RENDER_CACHE, f'render-{h}.png')
+        if os.path.exists(path):
+            os.utime(path)
+            return Image.open(path).convert('RGB')
+    import cairosvg
+    png = cairosvg.svg2png(bytestring=svg_bytes, output_width=int(width), background_color='white')
+    if path:
+        os.makedirs(RENDER_CACHE, exist_ok=True)
+        with open(path + '.tmp', 'wb') as f:
+            f.write(png)
+        os.replace(path + '.tmp', path)
+        kept = sorted((os.path.join(RENDER_CACHE, n) for n in os.listdir(RENDER_CACHE)
+                       if n.startswith('render-') and n.endswith('.png')), key=os.path.getmtime)
+        for old in kept[:-RENDER_KEEP]:
+            os.remove(old)
     return Image.open(io.BytesIO(png)).convert('RGB')
 
 
@@ -115,31 +140,22 @@ def changed_regions(a, b, tile, threshold, max_regions):
     return [r[:4] for r in regions[:max_regions]], changed_px
 
 
-def crop_svg(svg, vb, box, scale, pad, min_size):
-    """the svg showing only box (pixels at `scale`), padded, as a new viewBox"""
-    x0, y0, x1, y1 = (v / scale for v in box)
-    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    w = max(x1 - x0 + 2 * pad, min_size)
-    h = max(y1 - y0 + 2 * pad, min_size)
-    nx, ny = vb[0] + cx - w / 2, vb[1] + cy - h / 2
-    out = VIEWBOX_RE.sub(f'viewBox="{nx:.1f} {ny:.1f} {w:.1f} {h:.1f}"', svg, count=1)
-    out = re.sub(r'(<svg\b[^>]*?)\swidth="[^"]*"', rf'\1 width="{w:.1f}"', out, count=1)
-    out = re.sub(r'(<svg\b[^>]*?)\sheight="[^"]*"', rf'\1 height="{h:.1f}"', out, count=1)
-    return out, (nx, ny, w, h)
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('old')
     ap.add_argument('new')
     ap.add_argument('outdir')
-    ap.add_argument('--scale', type=float, default=0.2, help='rendering scale for finding changes (default 0.2)')
+    ap.add_argument('--scale', type=float, default=0.5,
+                    help='pixels per SVG unit of the rendering the crops come from (default 0.5)')
+    ap.add_argument('--cache-dir', help='keep renderings here (the hook: .build-cache/visual)')
     ap.add_argument('--crop-px', type=int, default=700, help='width of a crop in pixels (default 700)')
     ap.add_argument('--max-regions', type=int, default=12)
     ap.add_argument('--threshold', type=int, default=40, help='pixel difference (0-255) that counts (default 40)')
     ap.add_argument('--min-move', type=float, default=0.5, help='label move in SVG units that counts (default 0.5)')
     ap.add_argument('--title', default=None)
     args = ap.parse_args()
+    global RENDER_CACHE
+    RENDER_CACHE = args.cache_dir
 
     old = open(args.old, encoding='utf-8').read()
     new = open(args.new, encoding='utf-8').read()
@@ -163,32 +179,44 @@ def main():
 
         regions, changed_px = [], 0
         vb = VIEWBOX_RE.search(new)
-        if vb is None or VIEWBOX_RE.search(old) is None or VIEWBOX_RE.search(old).groups() != vb.groups():
+        if old == new:
+            lines.append('pixels: not compared (the two SVGs are identical)')
+        elif vb is None or VIEWBOX_RE.search(old) is None or VIEWBOX_RE.search(old).groups() != vb.groups():
             lines.append('pixels: not compared (the drawing size changed)')
         else:
             vb = tuple(float(v) for v in vb.groups())
-            a = render(old.encode('utf-8'), args.scale)
-            b = render(new.encode('utf-8'), args.scale)
-            regions, changed_px = changed_regions(a, b, 16, args.threshold, args.max_regions)
-            lines.append(f'pixels: {changed_px} changed at scale {args.scale} '
-                         f'({100 * changed_px / (a.size[0] * a.size[1]):.3f}%), {len(regions)} area(s) shown')
-            del a, b
             from PIL import Image, ImageChops
+            # each map is rendered once; changes are looked for at a quarter
+            # of that, and the crops come from the full rendering
+            a = render(old.encode('utf-8'), vb[2] * args.scale)
+            b = render(new.encode('utf-8'), vb[2] * args.scale)
+            if a.size != b.size:
+                b = b.resize(a.size)
+            k = 4
+            small = (max(1, a.size[0] // k), max(1, a.size[1] // k))
+            regions, changed_px = changed_regions(a.resize(small, Image.BOX), b.resize(small, Image.BOX),
+                                                  16, args.threshold, args.max_regions)
+            lines.append(f'pixels: {changed_px} changed at {args.scale / k:g} px per unit '
+                         f'({100 * changed_px / (small[0] * small[1]):.3f}%), {len(regions)} area(s) shown')
+            pad, min_size = 60 * args.scale, args.crop_px
             for n, box in enumerate(regions, 1):
-                so, vbox = crop_svg(old, vb, box, args.scale, pad=60, min_size=250)
-                sn, _ = crop_svg(new, vb, box, args.scale, pad=60, min_size=250)
-                s = args.crop_px / vbox[2]
-                io_, in_ = render(so.encode('utf-8'), s), render(sn.encode('utf-8'), s)
-                if io_.size != in_.size:
-                    in_ = in_.resize(io_.size)
+                x0, y0, x1, y1 = (v * k for v in box)
+                cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+                w = max(x1 - x0 + 2 * pad, min_size)
+                h = max(y1 - y0 + 2 * pad, min_size)
+                crop = (int(max(0, cx - w / 2)), int(max(0, cy - h / 2)),
+                        int(min(a.size[0], cx + w / 2)), int(min(a.size[1], cy + h / 2)))
+                io_, in_ = a.crop(crop), b.crop(crop)
                 d = ImageChops.difference(io_, in_).convert('L').point(lambda v: 255 if v > args.threshold else 0)
                 red = Image.new('RGB', io_.size, (220, 30, 30))
                 over = Image.blend(in_, Image.new('RGB', io_.size, 'white'), 0.6)
                 over.paste(red, mask=d)
                 for kind, img in (('old', io_), ('new', in_), ('diff', over)):
                     img.save(os.path.join(args.outdir, f'area{n:02d}-{kind}.png'))
-                lines.append(f'  area {n}: SVG x {vbox[0]:.0f}..{vbox[0] + vbox[2]:.0f}, '
-                             f'y {vbox[1]:.0f}..{vbox[1] + vbox[3]:.0f}')
+                u = [v / args.scale for v in crop]
+                lines.append(f'  area {n}: SVG x {vb[0] + u[0]:.0f}..{vb[0] + u[2]:.0f}, '
+                             f'y {vb[1] + u[1]:.0f}..{vb[1] + u[3]:.0f}')
+            del a, b
 
     report = '\n'.join(lines) + '\n'
     with open(os.path.join(args.outdir, 'report.txt'), 'w', encoding='utf-8') as f:
