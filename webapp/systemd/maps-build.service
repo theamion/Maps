@@ -1,0 +1,12 @@
+[Unit]
+Description=Vakantiekaart: de kaart bouwen (na een commit; een tegelijk)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Python/Maps
+ExecStart=/usr/bin/python3 -m webapp.build
+# a cold build takes about 50 minutes
+TimeoutStartSec=0
+UMask=0022
+Nice=10
+IOSchedulingClass=idle

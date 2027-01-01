@@ -12,7 +12,7 @@ in the repository folder, whichever directory you run it from.
 | File | Role |
 |------|------|
 | `maps.db` | **The map data** (SQLite, local only, in `.gitignore`). One table per sheet of the old workbook, same column names; every script reads it, and the OSM checks write their results into it. A copy of the previous state goes to `db-backups/` before each save (the newest 20 are kept) |
-| `maps-data.xlsx` | **Export, to look at.** Written by the commit hook from `maps.db` (`python3 -m holidaymap.db export`); edits in it are not read back |
+| `maps-data.xlsx` | **Export, to look at.** Written by every build from `maps.db` (`python3 -m holidaymap.db export`); edits in it are not read back |
 | `Holidays.xlsx` | **Reference.** The original source (`Database` sheet), used by `tools/osm_verify_junctions.py` as its first source for coordinates |
 | `old-workbooks/` | The datas `junctions_topology_v4/v5/v6.xlsx` from before the move to SQLite (local only; v6 was imported into `maps.db`) |
 | `mapmaking.py` | Starts the build: the map and every route diagram in one HTML page with tabs → `holidays.html`, plus the print versions (`holidaymap/cli.py`) |
@@ -27,6 +27,8 @@ in the repository folder, whichever directory you run it from.
 | `tools/apply_osm_coords.py`, `tools/apply_osm_distances.py` | Copy reviewed OSM results into `Latitude`/`Longitude` and `Distance (km)` |
 | `tools/check_data_integrity.py` | Checks the data's cross-table references (segments, points, river and border chains, duplicate IDs) and warns about orphans |
 | `tools/visual_diff.py` | Compares two map SVGs: labels that moved, appeared or went, and crops old / new / difference of the areas that changed, as an HTML report |
+| `webapp/` | The build after every commit (`build.py`), the web app over Tailscale (`server.py`) and their systemd units (`install.sh`) |
+| `tools/publish.py` | Puts the latest build's map into the repository for GitHub Pages ("met een push") |
 | `tests/` | The tests (`python3 -m pytest tests`, or `python3 -m unittest discover -s tests -t .`) |
 | `osm_junction_cache.json`, `osm_segment_cache.json`, `serways_cache.json` | Caches for the OSM/serways checks, so runs can resume |
 | `archive/` | Superseded scripts and pages, kept for reference only |
@@ -59,48 +61,58 @@ The map is published with GitHub Pages at
 **https://theamion.github.io/Maps/holidays.html**, from the `main` branch of
 https://github.com/theamion/Maps.
 
-A git hook in `githooks/pre-commit` runs before every commit on `main`. It first
-checks the data (`tools/check_data_integrity.py`) and runs the tests; either
-failing stops the commit. Then it runs `mapmaking.py` and adds the fresh `holidays.html` to that commit, together with the
-printable map: **`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (4A0
-portrait, 168 × 238 cm, with every bridge, tunnel, fuel-station and
-point-of-interest name and brand logo readable; without the landscape layer).
-These two show what the page shows when it opens: only the destinations of
-the groups that are on by default (now Gezinsvakantie), with the canvas fitted
-to the junctions that are left (`--print-default-groups`); **`holidays-complete.svg`** is
-the same print map with every destination (`--print-svg-complete`). The page
-itself (`holidays.html`) always has every destination. The page links to all three under
-**Weergave → Downloaden**, and they are published at
-https://theamion.github.io/Maps/holidays-kaart.pdf and
-https://theamion.github.io/Maps/holidays-kaart.svg. The PDF records its own
-creation time, so it is only replaced when the map (the SVG) actually changed;
-otherwise every commit would add a new copy of a multi-MB file. The hook also
-writes the route diagrams Vught → Berwang and Vught → Serfaus (`ROUTE_SVGS`) as
-standalone SVGs, **`route-vught-berwang.svg`** and **`route-vught-serfaus.svg`**,
-with fuel stations, bridges and tunnels (with length), distances and points of
-interest switched on; they are linked under Downloaden too, and published at
-https://theamion.github.io/Maps/route-vught-berwang.svg and
-https://theamion.github.io/Maps/route-vught-serfaus.svg. A commit takes
-a while (well over an hour on a slow laptop), because the hook builds the page,
-both print versions and the PDF. So a normal commit and push (also from VS Code)
-updates the page, usually live within a minute or two after the push.
+The published files are **`holidays.html`**, the printable map
+**`holidays-kaart.pdf`** and **`holidays-kaart.svg`** (4A0 portrait, 168 × 238 cm,
+with every bridge, tunnel, fuel-station and point-of-interest name and brand
+logo readable; without the landscape layer), **`holidays-complete.svg`** and the
+route diagrams **`route-vught-berwang.svg`** and **`route-vught-serfaus.svg`**.
+The two `holidays-kaart` files show what the page shows when it opens: only the
+destinations of the groups that are on by default (now Gezinsvakantie), with
+the canvas fitted to the junctions that are left (`--print-default-groups`);
+`holidays-complete.svg` is the same print map with every destination
+(`--print-svg-complete`). The page itself always has every destination, and
+links all of them under **Weergave → Downloaden**.
 
-The build writes a timestamped line per step to stderr: the time, the time since
-the start, the peak memory, which map (`kaart (html)`, `print compleet`, `print
-standaard`) and the step (reading the data, drawing, rivers, ridges, border
-routing, label placement, the PDF, the route tabs). A ridge or border line that
-takes over a minute is named. The hook copies these lines to `.git/build.log`, so
-a commit's build can be followed from another terminal with
-`tail -f .git/build.log`.
+### Commit, build, publish
 
-- In a new clone, turn the hook on once with `git config core.hooksPath githooks`.
-- Skip it for one commit with `git commit --no-verify`.
-- If `mapmaking.py` fails (for example because `maps.db` is missing), the
-  commit is stopped.
-- After the build it exports the data to `maps-data.xlsx` and compares the new
-  print maps with the committed ones (`tools/visual_diff.py`). The report,
-  with crops old | new | difference of every area that changed, is
-  `.git/visual-report/index.html`. It only reports; it never stops a commit.
+- **Before a commit** (`githooks/pre-commit`, on `main`): the data check
+  (`tools/check_data_integrity.py`) and the tests; either failing stops the
+  commit. That takes seconds.
+- **After a commit** (`githooks/post-commit`): the map is built on the Aspire,
+  in the background, by `webapp/build.py` through the systemd user unit
+  `maps-build.service`: one build at a time, and a commit made during a build
+  is built right after it. It builds from a snapshot of `maps.db`, with a
+  fixed hash seed, inside `~/.local/bin/maps-capped`. Each build gets a folder
+  in `~/.local/share/holiday-map/builds/` with the page, the print SVGs, the
+  PDF, the route SVGs, the log, `status.json` and the visual comparison with
+  the build before (`tools/visual_diff.py`, report only); `latest` points at
+  the newest build that succeeded, and the newest five are kept. It also
+  exports the data to `maps-data.xlsx`. After a change to the data only
+  (nothing to commit), start a build with `systemctl --user start
+  maps-build.service`, `python3 -m webapp.build`, or the button in the web app.
+- **The web app** (`webapp/server.py`, unit `maps-web.service`) listens only on
+  the Aspire's Tailscale address, port 8771: `/` is the latest map, `/status`
+  the builds (running, warnings, log, differences). Install or update both
+  units with `bash webapp/install.sh` (remove with `--weg`). Over HTTPS (needed
+  for the browser's GPS) through `tailscale serve --bg --https=443
+  http://<tailscale address>:8771`, at
+  https://theamion-aspire-v3-112p.tail1ccddb.ts.net/ (tailnet only; Tailscale
+  keeps this after a restart; off with `tailscale serve --https=443 off`).
+- **Publishing** ("met een push"): `python3 tools/publish.py` copies the
+  published files of the latest build into the repository and stages them,
+  only when that build is of the current commit and data (`--force`
+  otherwise); then commit and push. A normal push only carries code, so the
+  public map stays as it was until then. The PDF records its own creation
+  time, so it is only copied when the print map (the SVG) changed.
+
+The build writes a timestamped line per step: the time, the time since the
+start, the peak memory, which map (`kaart (html)`, `print compleet`, `print
+standaard`) and the step. A ridge or border line that takes over a minute is
+named. Follow a running build on `/status`, or with `tail -f` on the
+`build.log` in its folder.
+
+- In a new clone, turn the hooks on once with `git config core.hooksPath githooks`.
+- Skip the checks for one commit with `git commit --no-verify`.
 
 `maps.db`, its export and backups, the old workbooks and the OSM caches are in
 `.gitignore`, so they stay local. Only the generated page shows their data.
@@ -198,9 +210,9 @@ seconds per route tab.
 | `--print-orientation` | `landscape` | `landscape` or `portrait` |
 | `--print-canvas-scale` | `1.41` | How much more spread out the map is in the print version, with text and markers at the same size (see "Print version") |
 | `--print-skip-destination KEY[,KEY]` | none | Like `--skip-destination`, but only for `--print-svg`/`--print-pdf`; the page and `--print-svg-complete` keep these destinations |
-| `--print-default-groups` | off | `--print-svg`/`--print-pdf` leave out every destination whose `DESTINATION_GROUPS` group is off when the page opens, canvas fitted to the junctions left. The pre-commit hook uses it |
+| `--print-default-groups` | off | `--print-svg`/`--print-pdf` leave out every destination whose `DESTINATION_GROUPS` group is off when the page opens, canvas fitted to the junctions left. The build after a commit (webapp/build.py) uses it |
 | `--print-svg-complete PATH` | off | Also write the print version with every destination as an SVG to `PATH` (the hook: `holidays-complete.svg`) |
-| `--skip-destination KEY[,KEY]` | none: the whole map | Leave these `MAP_DESTINATIONS` out of everything (Kaart, print version): their toggle and every road, junction, river, bridge, fuel station and city that only exists for them (see "Destinations only in the full map"). Can be repeated. The pre-commit hook does not use it (the page always has every destination) |
+| `--skip-destination KEY[,KEY]` | none: the whole map | Leave these `MAP_DESTINATIONS` out of everything (Kaart, print version): their toggle and every road, junction, river, bridge, fuel station and city that only exists for them (see "Destinations only in the full map"). Can be repeated. The build after a commit does not use it (the page always has every destination) |
 | **Route tab** | | |
 | `--from` / `--to` | `Vught` / `ROUTE_TABS` | Start and end junction names |
 | `--via` | none | Comma-separated junctions the main route must pass, in order |
@@ -484,8 +496,8 @@ the A5 without the A36) goes, its two segments joined into one -,
 NaturalRegions rows of a dropped junction). Rows with an empty column are
 always kept. Without the option, the whole map is built. `--print-skip-destination`
 does the same for the print SVG/PDF only, and `--print-default-groups` leaves
-out every destination whose group is off when the page opens; the pre-commit
-hook uses the latter for `holidays-kaart.svg`/`.pdf` and writes every
+out every destination whose group is off when the page opens; the build after a
+commit uses the latter for `holidays-kaart.svg`/`.pdf` and writes every
 destination into `holidays-complete.svg`. When destinations are left out, the
 print canvas is fitted to the junctions that are left (not to the borders and
 coasts that run on beyond them).

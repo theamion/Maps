@@ -1,0 +1,14 @@
+#!/bin/sh
+# After every commit on main: build the map on this machine, in the
+# background (webapp/build.py through maps-build.service, one at a time;
+# a commit during a build is built right after it). The result is in the
+# web app: http://<tailscale address>:8771/ (builds: /status).
+branch=$(git symbolic-ref --short HEAD 2>/dev/null)
+[ "$branch" = "main" ] || exit 0
+[ -n "$XDG_RUNTIME_DIR" ] || export XDG_RUNTIME_DIR=/run/user/$(id -u)
+if systemctl --user start --no-block maps-build.service 2>/dev/null; then
+    echo "post-commit: de kaart wordt gebouwd; volg het op /status in de webapp"
+else
+    echo "post-commit: maps-build.service niet gevonden (bash webapp/install.sh); bouw met: python3 -m webapp.build" >&2
+fi
+exit 0
