@@ -62,6 +62,8 @@ def _feed(h, obj):
     elif t is str:
         b = obj.encode('utf-8')
         h.update(b's' + str(len(b)).encode() + b':' + b)
+    elif t is bytes:
+        h.update(b'b' + str(len(obj)).encode() + b':' + obj)
     elif t in (list, tuple):
         h.update(b'(' if t is tuple else b'[')
         for v in obj:
@@ -147,3 +149,61 @@ def cached(step, inputs, compute):
     except OSError as e:
         print(f'cache: {step} not stored ({e})', file=sys.stderr)
     return result
+
+
+def digest(obj):
+    """the exact digest of plain data (see _feed), without the code"""
+    h = hashlib.sha256()
+    _feed(h, obj)
+    return h.digest()
+
+
+class LineStore:
+    """Results of one step kept line by line, for a step whose result as a
+    whole changes with any change anywhere (the borders: 161 lines routed
+    one after another) but whose single lines only depend on what lies
+    near them. The caller makes the key of a line from exactly what that
+    line's computation can see; a line whose key is the same as in an
+    earlier build gets that build's result, which is what computing it
+    would give. Kept per code version; lines not used for two builds go."""
+
+    def __init__(self, step):
+        self.step = step
+        self.path = os.path.join(CACHE_DIR, f'{step}-lijnen-{code_hash()[:16]}.pickle')
+        self.lines, self.gen = {}, 0
+        self.hits = self.misses = 0
+        if ENABLED and os.path.exists(self.path):
+            try:
+                with open(self.path, 'rb') as f:
+                    self.gen, self.lines = pickle.load(f)
+            except Exception:
+                self.lines, self.gen = {}, 0
+        self.gen += 1
+
+    def get(self, k, compute):
+        if not ENABLED:
+            return compute()
+        if k in self.lines:
+            self.hits += 1
+            result = self.lines[k][1]
+        else:
+            self.misses += 1
+            result = compute()
+        self.lines[k] = (self.gen, result)
+        return result
+
+    def save(self):
+        if not ENABLED:
+            return
+        progress(f'{self.step}: {self.hits} lijn(en) uit de cache, {self.misses} berekend')
+        keep = {k: v for k, v in self.lines.items() if v[0] >= self.gen - 1}
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            with open(self.path + '.tmp', 'wb') as f:
+                pickle.dump((self.gen, keep), f, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(self.path + '.tmp', self.path)
+            for name in os.listdir(CACHE_DIR):       # the lines of other code versions
+                if name.startswith(f'{self.step}-lijnen-') and os.path.join(CACHE_DIR, name) != self.path:
+                    os.remove(os.path.join(CACHE_DIR, name))
+        except OSError as e:
+            progress(f'{self.step}: lijnen niet bewaard ({e})')

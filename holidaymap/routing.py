@@ -174,6 +174,19 @@ class ObstacleGrid:
                 self.hard.update(seen)
 
 
+def astar_cells(a, b):
+    """the cells (lo_i, lo_j, hi_i, hi_j) astar_route(a, b) may search: well
+    beyond the endpoints, since going around a whole cluster of roads can
+    take a big detour. Nothing outside them can change its path."""
+    g = ROUTE_CELL
+    s = (int(math.floor(a[0] / g)), int(math.floor(a[1] / g)))
+    t = (int(math.floor(b[0] / g)), int(math.floor(b[1] / g)))
+    span = max(abs(t[0]-s[0]), abs(t[1]-s[1]))
+    pad = max(60, span * 2)
+    return (min(s[0], t[0]) - pad, min(s[1], t[1]) - pad,
+            max(s[0], t[0]) + pad, max(s[1], t[1]) + pad)
+
+
 def astar_route(a, b, grid, orthogonal, max_expand=3000000, free_cells=None, calm_ends=False,
                 near_grid=None, near_cost=0.0, near_free_cells=0.0):
     """Cheapest grid path from a to b. Obstacle cells cost ROUTE_CROSS_COST
@@ -187,11 +200,7 @@ def astar_route(a, b, grid, orthogonal, max_expand=3000000, free_cells=None, cal
     centre = lambda c: ((c[0] + 0.5) * g, (c[1] + 0.5) * g)
     s, t = cell(a), cell(b)
     span = max(abs(t[0]-s[0]), abs(t[1]-s[1]))
-    # search well beyond the endpoints: going around a whole cluster of roads
-    # can take a big detour
-    pad = max(60, span * 2)
-    lo_i, hi_i = min(s[0], t[0]) - pad, max(s[0], t[0]) + pad
-    lo_j, hi_j = min(s[1], t[1]) - pad, max(s[1], t[1]) + pad
+    lo_i, lo_j, hi_i, hi_j = astar_cells(a, b)
     free_r = ROUTE_END_FREE_CELLS if free_cells is None else free_cells
     calm_reach = max(3.0, ROUTE_END_TURN_REACH * span)
 

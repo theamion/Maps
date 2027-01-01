@@ -12,13 +12,18 @@ from .style import BORDER_CROSSING_MIN_GAP, UNIT_PER_DEGREE
 
 # ------------------------------------------------------------ projection ---
 
+# the centre of the projection: fixed, so a junction added or moved moves
+# nothing else (it used to be the mean of all junctions - every change then
+# shifted and rescaled the whole map by a hair, and the build cache of single
+# border lines never matched). These are the values that mean had on
+# 2027-01-01, so the map stayed the same.
+PROJECTION_CENTRE = (49.139071059223305, 6.461398441262136)
+
+
 def project_all(junctions):
     """Geographic projection only - kept completely separate from any
     later generated/adjusted position, per spec section 10."""
-    lats = [j['lat'] for j in junctions.values() if j['lat'] is not None]
-    lons = [j['lon'] for j in junctions.values() if j['lon'] is not None]
-    centre_lat = sum(lats) / len(lats)
-    centre_lon = sum(lons) / len(lons)
+    centre_lat, centre_lon = PROJECTION_CENTRE
     cos_lat = math.cos(math.radians(centre_lat))
     geo_pos = {}
     for jid, j in junctions.items():

@@ -11,6 +11,7 @@ from .routing import (
     ROUTE_CELL,
     ROUTE_END_TURN_REACH,
     _simplify_orthogonal,
+    astar_cells,
     astar_route,
     route_crossings,
     route_overlaps,
@@ -149,6 +150,17 @@ def ray_to_edge(p, direction, width, height):
     if dy < -1e-9: ts.append(-p[1] / dy)
     t = max(0.0, min(ts)) if ts else 0.0
     return (p[0] + dx * t, p[1] + dy * t)
+
+
+def border_reach(a, b):
+    """(x0, y0, x1, y1): everything route_border(a, b, ...) looks at lies in
+    here - its A* search area (astar_cells), widened by the diagonal end
+    legs and by the clearances the candidates are checked with. A road,
+    river or border outside it can't change that border line (the build
+    cache of single lines, holidaymap/cache.py LineStore, relies on it)."""
+    lo_i, lo_j, hi_i, hi_j = astar_cells(a, b)
+    m = 2 * BORDER_DIAGONAL_STUB + BORDER_END_FREE + 2 * BORDER_CLEARANCE + 12 * ROUTE_CELL
+    return (lo_i * ROUTE_CELL - m, lo_j * ROUTE_CELL - m, (hi_i + 1) * ROUTE_CELL + m, (hi_j + 1) * ROUTE_CELL + m)
 
 
 def route_border(a, b, obstacles, borders, grid, first_try=None):

@@ -37,6 +37,7 @@ from .geometry import (
 )
 from .labels import LabelPlacer, label_block_svg, place_label
 from .land import (
+    border_reach,
     BORDER_BAND_WIDTH,
     BORDER_DASH,
     BORDER_LABEL_EVERY,
@@ -124,6 +125,7 @@ from .rivers import local_river_name, merge_river_waypoints
 from .roadlabels import assign_overview_labels, assign_road_labels
 from .routegraph import destination_routes
 from .routing import (
+    _poly_bbox,
     BORDER_CLEARANCE,
     BRIDGE_BAR_HALF,
     ObstacleGrid,
@@ -321,6 +323,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                         todo.append(m)
             out[(sg['from'], sg['to'])] = merge(found)
         return out
+
+    def border_gate(dest):
+        """the destinations a border (or its name, or a crossing on it) is
+        only there for - none when they are all hidden (the standard print):
+        a border is geography, and the land colours on both sides of it are
+        drawn anyway, so it stays, only the roads behind it go"""
+        return set() if is_hidden(dest) else (dest or set())
 
     def vis_wrap(svg, vis):
         return zoom_wrap(svg, vis[0], ov_cls(vis[1]), vis[2]) if vis else svg
@@ -948,6 +957,21 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     border_segs = border_data.get('segments', [])
     seg_index = {id(seg): i for i, seg in enumerate(border_segs)}
 
+    # one border line depends only on the roads, rivers and borders within
+    # its reach (border_reach): its key in the cache of single lines is
+    # made of exactly those, so after a change only the lines near it are
+    # routed again
+    avoid_index = [(_poly_bbox(p_), stage_cache.digest(p_)) for p_ in avoid_polys]
+    lines = stage_cache.LineStore('grenslijnen')
+
+    def border_line(a, b, drawn, grid, first_try=None):
+        x0, y0, x1, y1 = border_reach(a, b)
+        near = lambda bb: bb[0] <= x1 and bb[1] >= x0 and bb[2] <= y1 and bb[3] >= y0
+        k = stage_cache.digest((a, b, first_try,
+                                sorted(d for bb, d in avoid_index if near(bb)),
+                                sorted(stage_cache.digest(p_) for p_ in drawn if near(_poly_bbox(p_)))))
+        return lines.get(k, lambda: route_border(a, b, avoid_polys, drawn, grid, first_try=first_try))
+
     def route_borders():
         """every border line that is not a river, by its index in
         border_segs: in map units, the same for every medium"""
@@ -974,12 +998,13 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                     route = list(reversed(route))
             else:
                 t_b = time.perf_counter()
-                route = route_border(a, b, avoid_polys, border_drawn_polys, border_grid)
+                route = border_line(a, b, border_drawn_polys, border_grid)
                 if time.perf_counter() - t_b > 60:
                     progress(f"grens {seg['from']} -> {seg['to']} kostte {time.perf_counter() - t_b:.0f} s")
                 border_drawn_polys.append(route)
                 border_grid.add(route, margin=BORDER_CLEARANCE, hard=True)
             routes[i] = route
+        lines.save()
         return routes
 
     def route_tripoints(border_grid, border_drawn_polys):
@@ -1010,8 +1035,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             tx, ty = target
             elbow = (tx, oy) if direction in ('E', 'W') else (ox, ty)
             t_b = time.perf_counter()
-            candidate = route_border(origin, target, avoid_polys, border_drawn_polys, border_grid,
-                                     first_try=[origin, elbow, target])
+            candidate = border_line(origin, target, border_drawn_polys, border_grid,
+                                    first_try=[origin, elbow, target])
             if time.perf_counter() - t_b > 60:
                 progress(f"grens {seg['from']} -> {seg['to']} kostte {time.perf_counter() - t_b:.0f} s")
             tripoint_routes[id(seg)] = (candidate, origin)
@@ -1055,7 +1080,7 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
         # "Alleen voor bestemming" key) shows like their roads: zoomed in,
         # or zoomed out while one of them is switched on
         info = border_data.get('info', {})
-        dest = info.get(seg['from'], {}).get('dest', set()) | info.get(seg['to'], {}).get('dest', set())
+        dest = border_gate(info.get(seg['from'], {}).get('dest', set()) | info.get(seg['to'], {}).get('dest', set()))
         if dest:
             path = zoom_wrap(path, 1, ov_cls(dest), dest)
         # a border along a river is drawn over it, or the river hides it
@@ -1345,10 +1370,6 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
     for seg_b, route in border_routes:
         if is_coast(seg_b) or len(route) < 2:
             continue
-        binfo_ = border_data.get('info', {})
-        if is_hidden(binfo_.get(seg_b['from'], {}).get('dest', set())
-                     | binfo_.get(seg_b['to'], {}).get('dest', set())):
-            continue      # a border only there for destinations left out
         screen = [(X(x), Y(y)) for x, y in route]
         legs = [(math.hypot(q[0] - p_[0], q[1] - p_[1]), p_, q) for p_, q in zip(screen, screen[1:])]
         total = sum(L for L, _a, _b in legs)
@@ -1392,7 +1413,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
                             f'letter-spacing="{fb * 0.18:.2f}" fill="{BORDER_COLOUR}" opacity="0.85">'
                             f'{html_lib.escape(name, quote=False)}</text>')
                 binfo = border_data.get('info', {})
-                dest = binfo.get(seg_b['from'], {}).get('dest', set()) | binfo.get(seg_b['to'], {}).get('dest', set())
+                dest = border_gate(binfo.get(seg_b['from'], {}).get('dest', set())
+                                   | binfo.get(seg_b['to'], {}).get('dest', set()))
                 border_name_svg.append(zoom_wrap(svg, 1, ov_cls(dest), dest) if dest else svg)
                 placed += 1
                 break
@@ -1847,7 +1869,8 @@ def render_map(junctions, segments, pos, roads, points, border_data, border_node
             continue
         svg_c = junction_circle_svg(X(a[0]), Y(a[1]), 'BorderCrossing', 'Medium',
                                     (RIVER_BORDER_LIGHT, RIVER_BORDER_DARK))
-        parts.append(zoom_wrap(svg_c, 1, ov_cls(info['dest']), info['dest']) if info.get('dest') else svg_c)
+        dest = border_gate(info.get('dest'))
+        parts.append(zoom_wrap(svg_c, 1, ov_cls(dest), dest) if dest else svg_c)
 
     for jid, j in junctions.items():
         if jid not in pos or j['jtype'] != 'Tripoint':
