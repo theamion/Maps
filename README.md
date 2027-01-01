@@ -107,14 +107,17 @@ links all of them under **Weergave → Downloaden**.
   needs a registration and is not included. One background thread fetches at
   most every 5 minutes, with 2 seconds between requests, and only while the
   map was opened in the last 30 minutes. The public page has no traffic layer.
-  Only what applies now: messages that start later, or whose periods
-  ("02.01.27 20:00 bis zum 03.01.27 05:00") do not include now, are left out.
+  Periods in the German messages ("02.01.27 20:00 bis zum 03.01.27 05:00")
+  are read from the text.
   Two modes, chosen with the 🧭 button or the chip at the top: **Overzicht**
   (everything on the family routes) and **Reis naar ...** (a destination,
   kept on the server in `~/.local/share/holiday-map/trip.json` so every
   device sees it; `/api/trip`). On a trip the map shows that destination's
   routes and only the messages between the GPS position (placed on the route,
   within 15 km) and the destination, on the main route and the alternatives.
+  Time window: without a position everything that applies in the coming 12
+  hours; with one, what applies when we get there (road km / 110 km/h plus
+  the delays reported on the way, ± 30 minutes).
 - **Publishing** ("met een push"): `python3 tools/publish.py` copies the
   published files of the latest build into the repository and stages them,
   only when that build is of the current commit and data (`--force`

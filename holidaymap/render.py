@@ -2779,6 +2779,8 @@ def build_map(source=DEFAULT_DB, title="Holidays Schematic Map", tube_style_hier
       info.innerHTML = '<b>' + esc(it.title || it.kind) + '</b>'
         + (it.where ? '<br>' + esc(it.where) : '')
         + (it.text ? '<br>' + esc(it.text) : '')
+        + (it.km != null ? '<br><small><b>over ' + Math.round(it.km) + ' km, daar rond '
+            + new Date(it.eta * 1000).toLocaleTimeString('nl-NL', {{ hour: '2-digit', minute: '2-digit' }}) + '</b></small>' : '')
         + (since && !isNaN(since) ? '<br><small>sinds ' + since.toLocaleString('nl-NL', {{ day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }}) + '</small>' : '')
         + '<br><small style="color:#6A7890">' + esc(it.src) + ' \\u00B7 ' + esc(attribution) + '</small>';
       info.style.display = 'block';

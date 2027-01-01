@@ -47,6 +47,21 @@ class OnlyNow(unittest.TestCase):
         self.assertTrue(T.de_now({'description': ['Beginn: 01.01.27 um 07:17 Uhr']}, now))
 
 
+class Windows(unittest.TestCase):
+    def test_overlap(self):
+        self.assertTrue(T.applies([(None, None)], 0, 0))
+        self.assertTrue(T.applies([(100, 200)], 150, 150))
+        self.assertTrue(T.applies([(100, 200)], 0, 100))        # starts within the window
+        self.assertFalse(T.applies([(100, 200)], 201, 300))     # over before we get there
+        self.assertFalse(T.applies([], 0, 1e12))                # suspended
+        self.assertFalse(T.applies([(5000, None)], 0, 4000))
+
+    def test_de_periods(self):
+        w = {'description': ['02.01.27 20:00 bis zum 03.01.27 05:00 Uhr'], 'startTimestamp': '2026-12-01T00:00:00+01:00'}
+        (a, b), = T.de_periods(w)
+        self.assertEqual(b - a, 9 * 3600)
+
+
 DATEX = b'''<?xml version="1.0"?><d2:payload xmlns:d2="http://datex2.eu/schema/3/d2Payload"
  xmlns:sit="http://datex2.eu/schema/3/situation" xmlns:loc="http://datex2.eu/schema/3/locationReferencing"
  xmlns:com="http://datex2.eu/schema/3/common" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">

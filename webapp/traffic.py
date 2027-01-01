@@ -49,6 +49,13 @@ NEAR_SAME_ROAD_KM = 8.0
 NEAR_KM = 2.0
 # the position counts as on a destination's route within this distance (km)
 NEAR_ROUTE_KM = 15.0
+# which messages count: those that apply some time in the coming HORIZON_S;
+# on a trip with a position, those that apply when we get there: the km
+# along the route / AVG_KMH, plus the delays reported on the way, give that
+# time, and a message counts if it applies within ETA_MARGIN_S of it
+HORIZON_S = 12 * 3600
+AVG_KMH = 110.0
+ETA_MARGIN_S = 30 * 60
 
 
 # ---------------------------------------------------------------- geometry
@@ -128,8 +135,8 @@ class Routes:
         try:
             junctions = {r[0]: (r[1], r[2], str(r[3] or '')) for r in con.execute(
                 'select ID, Latitude, Longitude, Country from Junctions')}
-            segs = {frozenset((r[1], r[2])): (r[0], r[3], r[1], r[2]) for r in con.execute(
-                'select "Edge ID", "From ID", "To ID", Road from Segments')}
+            segs = {frozenset((r[1], r[2])): (r[0], r[3], r[1], r[2], r[4]) for r in con.execute(
+                'select "Edge ID", "From ID", "To ID", Road, "Distance (km)" from Segments')}
         finally:
             con.close()
         self.seg, self.dest = {}, {}
@@ -138,7 +145,7 @@ class Routes:
             for p in d['main'] | d['alt']:
                 if p not in segs:
                     continue
-                eid, road, ja, jb = segs[p]
+                eid, road, ja, jb, km = segs[p]
                 eids.add(eid)
                 if eid in self.seg:
                     continue
@@ -147,8 +154,9 @@ class Routes:
                     continue
                 countries = {c for c in re.split(r'[/ ]', a[2] + '/' + b[2]) if c in ('NL', 'BE', 'DE', 'AT', 'CH')}
                 xa, xb = _xy(a[0], a[1]), _xy(b[0], b[1])
+                straight = math.hypot(xb[0] - xa[0], xb[1] - xa[1])
                 self.seg[eid] = {'eid': eid, 'road': road_number(road), 'countries': countries, 'ja': ja, 'jb': jb,
-                                 'a': xa, 'b': xb, 'len': math.hypot(xb[0] - xa[0], xb[1] - xa[1])}
+                                 'a': xa, 'b': xb, 'len': float(km) if km else straight}
             self.dest[d['key']] = {'key': d['key'], 'label': d['label'], 'group': d['group'],
                                    'target': d['target'], 'eids': {e for e in eids if e in self.seg}}
 
@@ -160,10 +168,11 @@ class Routes:
         return out
 
     def ahead(self, key, lat, lon):
-        """the segments of destination key's routes still ahead from (lat, lon):
-        those closer to the destination (along its routes) than the segment
-        the position lies on; None when the position is not on the routes
-        (further than NEAR_ROUTE_KM), e.g. still at home: then all of them"""
+        """what of destination key's routes is still ahead from (lat, lon):
+        {eids: the segments closer to the destination (along its routes) than
+        the one the position lies on, km_to(eid, t): road km from here to
+        that point}; None when the position is not on the routes (further
+        than NEAR_ROUTE_KM), e.g. still at home: then all of them"""
         d = self.dest.get(key)
         if not d:
             return None
@@ -202,7 +211,14 @@ class Routes:
             q = self.seg[eid]
             if min(dist.get(q['ja'], inf), dist.get(q['jb'], inf)) < here:
                 out.add(eid)
-        return out
+
+        def km_to(eid, t):
+            q = self.seg[eid]
+            da, db = dist.get(q['ja'], inf), dist.get(q['jb'], inf)
+            if da == inf or db == inf:
+                return max(0.0, here - min(da, db))
+            return max(0.0, here - (da * (1 - t) + db * t))
+        return {'eids': out, 'km_to': km_to}
 
 
 def match(item, segments):
@@ -266,24 +282,35 @@ def _de_time(g):
     return datetime.datetime(y, int(m), int(d), int(hh), int(mm), tzinfo=DE_TZ)
 
 
-def de_now(w, now=None):
-    """does an Autobahn message apply now? Not when it starts later
-    (startTimestamp), nor when its description gives periods ('02.01.27
-    20:00 bis zum 03.01.27 05:00') and now is in none of them"""
-    now = now or datetime.datetime.now(datetime.timezone.utc)
-    start = w.get('startTimestamp')
+def _ts(text):
     try:
-        if start and datetime.datetime.fromisoformat(start) > now:
-            return False
+        return datetime.datetime.fromisoformat(text.replace('Z', '+00:00')).timestamp() if text else None
     except ValueError:
-        pass
+        return None
+
+
+def de_periods(w):
+    """when an Autobahn message applies: [(start, end)] as timestamps, None
+    for open; the periods in the description ('02.01.27 20:00 bis zum
+    03.01.27 05:00') if it gives them, else from startTimestamp on"""
     periods = []
     for m in _DE_PERIOD.finditer(' '.join(w.get('description') or [])):
         try:
-            periods.append((_de_time(m.groups()[:5]), _de_time(m.groups()[5:])))
+            periods.append((_de_time(m.groups()[:5]).timestamp(), _de_time(m.groups()[5:]).timestamp()))
         except ValueError:
             continue
-    return not periods or any(a <= now <= b for a, b in periods)
+    return periods or [(_ts(w.get('startTimestamp')), None)]
+
+
+def applies(periods, t0, t1):
+    """does one of the periods overlap [t0, t1]?"""
+    return any((a is None or a <= t1) and (b is None or b >= t0) for a, b in periods)
+
+
+def de_now(w, now=None):
+    """does an Autobahn message apply now?"""
+    t = (now or datetime.datetime.now(datetime.timezone.utc)).timestamp()
+    return applies(de_periods(w), t, t)
 
 
 def fetch_de(fetcher, roads):
@@ -293,7 +320,8 @@ def fetch_de(fetcher, roads):
             body = fetcher.get(DE_URL.format(road=road, kind=kind))
             time.sleep(REQUEST_GAP_S)
             for w in json.loads(body).get(kind, []):
-                if str(w.get('future')).lower() == 'true' or not de_now(w):
+                periods = de_periods(w)
+                if not applies(periods, time.time(), time.time() + HORIZON_S):
                     continue
                 pts = []
                 geo = w.get('geometry') or {}
@@ -313,7 +341,7 @@ def fetch_de(fetcher, roads):
                               'title': (w.get('title') or '').strip(), 'where': (w.get('subtitle') or '').strip(),
                               'text': _text_de(w), 'since': w.get('startTimestamp'),
                               'blocked': str(w.get('isBlocked')).lower() == 'true',
-                              'delay_min': w.get('delayTimeValue'), 'points': pts})
+                              'delay_min': w.get('delayTimeValue'), 'periods': periods, 'points': pts})
     return items
 
 
@@ -343,21 +371,16 @@ NL_WORDS = {'stationaryTraffic': 'stilstaand verkeer', 'queuingTraffic': 'langza
             'accident': 'ongeval', 'brokenDownVehicle': 'pechgeval', 'vehicleOnFire': 'voertuigbrand'}
 
 
-def _active(rec, now):
+def datex_periods(rec):
+    """when a DATEX II record applies: [(start, end)], [] when suspended;
+    'active' means from now on, whatever its start says"""
     status = _first_text(rec, 'validityStatus')
     if status == 'suspended':
-        return False
+        return []
+    start, end = _ts(_first_text(rec, 'overallStartTime')), _ts(_first_text(rec, 'overallEndTime'))
     if status == 'active':
-        return True
-    start, end = _first_text(rec, 'overallStartTime'), _first_text(rec, 'overallEndTime')
-    try:
-        if start and datetime.datetime.fromisoformat(start.replace('Z', '+00:00')) > now:
-            return False
-        if end and datetime.datetime.fromisoformat(end.replace('Z', '+00:00')) < now:
-            return False
-    except ValueError:
-        pass
-    return True
+        start = None
+    return [(start, end)]
 
 
 def parse_datex(xml_bytes, src, lambert=False):
@@ -373,7 +396,8 @@ def parse_datex(xml_bytes, src, lambert=False):
         mtype = _first_text(rec, 'roadOrCarriagewayOrLaneManagementType')
         if typ == 'RoadOrCarriagewayOrLaneManagement' and mtype in DATEX_CLOSURES:
             kind = 'afsluiting'
-        if not kind or not _active(rec, now):
+        periods = datex_periods(rec) if kind else []
+        if not applies(periods, now.timestamp(), now.timestamp() + HORIZON_S):
             continue
         pts = []
         for pl in _find_all(rec, 'posList'):
@@ -398,7 +422,7 @@ def parse_datex(xml_bytes, src, lambert=False):
                       'title': kind, 'where': '', 'text': '; '.join(dict.fromkeys(what))
                       + (f' ({comment})' if comment and len(comment) < 200 else ''),
                       'since': _first_text(rec, 'overallStartTime'), 'blocked': kind == 'afsluiting',
-                      'delay_min': None, 'points': pts})
+                      'delay_min': None, 'periods': periods, 'points': pts})
     return items
 
 
@@ -467,24 +491,45 @@ class Traffic:
         trip = self.trip()
         data['mode'] = 'reis' if trip else 'overzicht'
         data['trip'] = trip
+        now = time.time()
+        routes = self._routes()
         if trip:
-            routes = self._routes()
             keep = routes.dest[trip['dest']]['eids']
             ahead = routes.ahead(trip['dest'], lat, lon) if lat is not None and lon is not None else None
             data['on_route'] = ahead is not None
             if ahead is not None:
-                keep = keep & ahead
+                keep = keep & ahead['eids']
             data['ahead'] = sorted(keep)
-            items = []
-            for it in data['items']:
-                pieces = [p for p in it['pieces'] if p['eid'] in keep]
-                if pieces:
-                    items.append(dict(it, pieces=pieces))
-            data['items'] = items
         else:
-            gezin = self._routes().eids_of(groups=(GROUP,)) if self._routes() else set()
-            data['items'] = [dict(it, pieces=[p for p in it['pieces'] if p['eid'] in gezin])
-                             for it in data['items'] if any(p['eid'] in gezin for p in it['pieces'])]
+            keep, ahead = routes.eids_of(groups=(GROUP,)) if routes else set(), None
+        items = []
+        for it in data['items']:
+            pieces = [p for p in it['pieces'] if p['eid'] in keep]
+            if not pieces:
+                continue
+            it = dict(it, pieces=pieces)
+            if ahead is not None:
+                km = min(ahead['km_to'](p['eid'], (p['t0'] + p['t1']) / 2) for p in pieces)
+                it['km'] = round(km, 1)
+            items.append(it)
+        if ahead is not None:
+            # when do we get there: km / AVG_KMH plus the delays reported before it
+            items.sort(key=lambda it: it['km'])
+            delay = 0.0
+            for it in items:
+                it['eta'] = now + it['km'] / AVG_KMH * 3600 + delay
+                try:
+                    delay += float(it.get('delay_min') or 0) * 60
+                except (TypeError, ValueError):
+                    pass
+            items = [it for it in items if applies(it['periods'], it['eta'] - ETA_MARGIN_S, it['eta'] + ETA_MARGIN_S)]
+        else:
+            items = [it for it in items if applies(it['periods'], now, now + HORIZON_S)]
+        for it in items:
+            it['periods'] = [[a, b] for a, b in it['periods']]
+        data['items'] = items
+        data['horizon_h'] = HORIZON_S // 3600
+        data['avg_kmh'] = AVG_KMH
         return data
 
     def _routes(self):
