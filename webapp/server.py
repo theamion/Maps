@@ -7,7 +7,7 @@
     /status            builds: running, latest, warnings, the comparison report
     /latest/<file>     a file of the latest good build (svg, pdf, report/...)
     /builds/<id>/...   a file of an older build
-    /logo.svg          the app's logo (webapp/static/), also the pages' icon
+    /logo.svg ...      the app's logo and icons (webapp/static/, STATIC_FILES)
     POST /build        start a build (as after a commit)
 
 Only the standard library. Made to grow: a page is a function in PAGES.
@@ -28,7 +28,16 @@ from webapp import build as B
 
 PORT = 8771
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
-ICON = '<link rel="icon" type="image/svg+xml" href="/logo.svg">'
+# the icons of every page: svg for browsers that take it, png for Safari and the
+# iPhone home screen (which otherwise shows the title's first letter), the manifest
+ICON = ('<link rel="icon" type="image/svg+xml" href="/logo.svg">'
+        '<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">'
+        '<link rel="apple-touch-icon" href="/apple-touch-icon.png">'
+        '<link rel="manifest" href="/manifest.webmanifest">'
+        '<meta name="apple-mobile-web-app-title" content="Vakantiekaart">'
+        '<meta name="theme-color" content="#1f4e9c">')
+STATIC_FILES = {'logo.svg', 'logo-app.svg', 'apple-touch-icon.png', 'favicon-32.png', 'favicon.ico',
+                'icon-192.png', 'icon-512.png', 'manifest.webmanifest'}
 
 
 def tailscale_ip(wait_s=300):
@@ -161,11 +170,12 @@ class Handler(BaseHTTPRequestHandler):
             shutil.copyfileobj(f, self.wfile)
 
     def send_map(self, path):
-        """a build's holidays.html with the app's icon added to its <head>"""
+        """a build's holidays.html with the app's icons and auto-gps added to its <head>"""
         with open(path, encoding='utf-8') as f:
             page = f.read()
-        if '<head>' in page and 'rel="icon"' not in page:
-            page = page.replace('<head>', '<head>' + ICON, 1)
+        if '<head>' in page and 'rel="apple-touch-icon"' not in page:
+            # the icons, and the sign for the map to follow the location from the start
+            page = page.replace('<head>', '<head>' + ICON + '<meta name="auto-gps" content="1">', 1)
         return self.send_text(page)
 
     def build_file(self, build_dir, rest):
@@ -189,8 +199,9 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.exists(os.path.join(B.LATEST, 'holidays.html')):
                     return self.send_map(os.path.join(B.LATEST, 'holidays.html'))
                 return self.redirect('/status')
-            if path in ('/logo.svg', '/favicon.ico'):
-                return self.send_file(os.path.join(STATIC, 'logo.svg'))
+            if path.lstrip('/') in STATIC_FILES or path in ('/apple-touch-icon-precomposed.png',):
+                name = path.lstrip('/').replace('-precomposed', '')
+                return self.send_file(os.path.join(STATIC, name))
             if path == '/status':
                 return self.send_text(page_status())
             if path.startswith('/latest/'):

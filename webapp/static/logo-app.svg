@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Vakantiekaart">
+  <title>Vakantiekaart</title>
+  <defs>
+    <clipPath id="c"><rect x="0" y="0" width="128" height="128"/></clipPath>
+  </defs>
+  <!-- motorway-sign blue, with a white rim -->
+  <rect x="0" y="0" width="128" height="128" fill="#1f4e9c"/>
+  <g clip-path="url(#c)">
+    <!-- a low sun behind the horizon -->
+    <circle cx="86" cy="62" r="17" fill="#ffc83d"/>
+    <rect x="0" y="62" width="128" height="66" fill="#1f4e9c"/>
+    <!-- distant hills -->
+    <path d="M0 62 L4 60 L30 48 L48 58 L66 44 L92 60 L124 50 L128 49 L128 62 Z" fill="#2f66bf"/>
+    <!-- the road running to the horizon: two carriageways and a dashed middle -->
+    <path d="M58 62 L14 124 L44 124 L62 62 Z" fill="#fff"/>
+    <path d="M66 62 L84 124 L114 124 L70 62 Z" fill="#fff"/>
+    <path d="M64 66 L64 72 M64 80 L64 90 M64 100 L64 116" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <!-- the schematic route line with its junctions, across the sky -->
+  <path d="M18 34 L38 34 L50 22 L78 22 L90 34 L110 34" fill="none" stroke="#fff" stroke-width="5"
+        stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="18" cy="34" r="5.5" fill="#1f4e9c" stroke="#fff" stroke-width="3"/>
+  <circle cx="64" cy="22" r="5.5" fill="#1f4e9c" stroke="#fff" stroke-width="3"/>
+  <circle cx="110" cy="34" r="6.5" fill="#ffc83d" stroke="#fff" stroke-width="3"/>
+</svg>

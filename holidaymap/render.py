@@ -2328,6 +2328,7 @@ def build_map(source=DEFAULT_DB, title="Holidays Schematic Map", tube_style_hier
         tip = f"{g['label']}: " + ', '.join(d['label'] for d in members)
         dest_buttons += (f'\n    <button class="dest-toggle group-toggle{" active" if g["default"] else ""}" '
                          f'data-dests="{" ".join(d["key"] for d in members)}" '
+                         f'data-members="{html_lib.escape(", ".join(d["label"] for d in members))}" '
                          f'title="{html_lib.escape(tip)}">{html_lib.escape(g["label"])}</button>')
     # on opening only PRINT_GLOW_DESTINATIONS glow (as on paper); the first
     # group toggle ends that, from then on each switched-on destination glows
@@ -2715,6 +2716,21 @@ def build_map(source=DEFAULT_DB, title="Holidays Schematic Map", tube_style_hier
 
   applyBridgeState();
   fitView();
+  // the private web app (webapp/server.py) marks its page with
+  // <meta name="auto-gps">: there the location is followed from the start;
+  // the public page only asks when the button is pressed
+  try {{
+    const top = window.parent && window.parent.document;
+    if (navigator.geolocation && top && top.querySelector('meta[name="auto-gps"]')) {{
+      const b = document.getElementById('gpsToggle');
+      b.classList.add('active');
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => updateGpsPosition(pos.coords.latitude, pos.coords.longitude),
+        () => {{ b.classList.remove('active'); if (watchId !== null) navigator.geolocation.clearWatch(watchId); watchId = null; }},
+        {{ enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }}
+      );
+    }}
+  }} catch (e) {{}}
 }})();
 </script>
 </body></html>'''

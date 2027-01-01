@@ -403,6 +403,11 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
   .menu button .mark { width:18px; flex:0 0 18px; text-align:center; font-weight:700; color:#2C6BD1; }
   .menu button .sym { min-width:24px; text-align:center; color:#555; }
   .menu button.on { background:#EEF3FB; }
+  .menu button .more { margin-left:auto; padding:6px 4px 6px 14px; color:#6A7890; font-size:14px; }
+  .menu .members { display:none; padding:4px 14px 10px 42px; font-size:13px; line-height:1.4; color:#55627A;
+                   border-bottom:1px solid #eef0f4; }
+  .menu .members.open { display:block; }
+  body.mobile .menu .members { padding:4px 18px 12px 46px; font-size:15px; }
   #backdrop { position:absolute; inset:0; z-index:25; display:none; background:rgba(12,24,48,.28); }
   #backdrop.open { display:block; }
 
@@ -518,6 +523,29 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
     b.appendChild(l);
     b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
     menu.appendChild(b);
+    return b;
+  }
+  // a group toggle: only the group's name, and a small arrow that folds out
+  // what is in it (the destinations)
+  function groupItem(menu, markOn, label, members, onClick) {
+    const b = item(menu, markOn, '', label, onClick);
+    const more = document.createElement('span');
+    more.className = 'more';
+    more.setAttribute('role', 'button');
+    more.setAttribute('aria-label', 'Wat zit erin');
+    more.setAttribute('aria-expanded', 'false');
+    more.textContent = '\u25B8';
+    b.appendChild(more);
+    const list = document.createElement('div');
+    list.className = 'members';
+    list.textContent = members;
+    menu.appendChild(list);
+    more.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = list.classList.toggle('open');
+      more.textContent = open ? '\u25BE' : '\u25B8';
+      more.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
   }
   function heading(menu, text) {
     const h = document.createElement('h2');
@@ -540,10 +568,12 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
     pageButtons().forEach(b => {
       const sym = b.textContent.trim();
       const label = (b.title || '').trim() || sym;
-      item(viewMenu, b.classList.contains('active'), label !== sym ? sym : '', label, () => {
+      const click = () => {
         b.click();
         setTimeout(buildViewMenu, 0);   // states and titles may have changed
-      });
+      };
+      if (b.dataset.members) groupItem(viewMenu, b.classList.contains('active'), sym, b.dataset.members, click);
+      else item(viewMenu, b.classList.contains('active'), label !== sym ? sym : '', label, click);
     });
     if (DOWNLOADS.length) {
       heading(viewMenu, 'Downloaden');
