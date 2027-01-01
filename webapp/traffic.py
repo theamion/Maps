@@ -218,7 +218,8 @@ class Routes:
             if da == inf or db == inf:
                 return max(0.0, here - min(da, db))
             return max(0.0, here - (da * (1 - t) + db * t))
-        return {'eids': out, 'km_to': km_to}
+        return {'eids': out, 'km_to': km_to,
+                'here': {'eid': s['eid'], 't': round(t, 4), 'a': s['ja'], 'km_left': round(here, 1)}}
 
 
 def match(item, segments):
@@ -437,6 +438,7 @@ class Traffic:
     def __init__(self, db_path_fn, trip_file):
         self.db_path_fn = db_path_fn        # -> the maps.db of the latest build
         self.trip_file = trip_file
+        self.on_trip = None                 # called (in a thread) with a new trip's key
         self.fetcher = Fetcher()
         self.lock = threading.Lock()
         self.last_seen = 0.0
@@ -468,6 +470,8 @@ class Traffic:
         else:
             raise KeyError(key)
         self.wake.set()     # its roads may not be fetched yet
+        if key is not None and self.on_trip:
+            threading.Thread(target=self.on_trip, args=(key,), daemon=True).start()
         return self.trip_info()
 
     def trip_info(self):
@@ -499,6 +503,8 @@ class Traffic:
             data['on_route'] = ahead is not None
             if ahead is not None:
                 keep = keep & ahead['eids']
+                data['here'] = ahead['here']
+                data['eta_dest'] = now + ahead['here']['km_left'] / AVG_KMH * 3600
             data['ahead'] = sorted(keep)
         else:
             keep, ahead = routes.eids_of(groups=(GROUP,)) if routes else set(), None
@@ -507,7 +513,8 @@ class Traffic:
             pieces = [p for p in it['pieces'] if p['eid'] in keep]
             if not pieces:
                 continue
-            it = dict(it, pieces=pieces)
+            # 'a': the segment's From junction, where t = 0 (the route view draws it either way)
+            it = dict(it, pieces=[dict(p, a=routes.seg[p['eid']]['ja']) for p in pieces])
             if ahead is not None:
                 km = min(ahead['km_to'](p['eid'], (p['t0'] + p['t1']) / 2) for p in pieces)
                 it['km'] = round(km, 1)

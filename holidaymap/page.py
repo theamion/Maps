@@ -197,6 +197,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     else {{ bridgeBtn.textContent='Bruggen/tunnels'; }}
   }};
 
+  // for the web app's trip view: put a point of the diagram in the middle
+  window.centreOn = (x, y) => {{ tx = wrap.clientWidth / 2 - x * scale; ty = wrap.clientHeight / 2 - y * scale; apply(); }};
+
   window.addEventListener('resize', fitInitial);
   fitInitial();
 }})();
@@ -615,12 +618,59 @@ COMBINED_PAGE_TEMPLATE = '''<!DOCTYPE html>
     tabView.setAttribute('aria-expanded', 'false');
   }
 
+  // the web app's trip (the map's trip mode calls these): the trip's route
+  // diagram as a view of its own, and the Routes tab swaps to it directly
+  let tripFrame = null, tripData = null, tripWin = null;
+  const routesLbl = tabRoutes && tabRoutes.querySelector('.lbl');
+  const routesText = routesLbl ? routesLbl.textContent : '';
+  window.holidayTrip = {
+    set(t) {
+      const url = t ? t.url : null;
+      if (tripFrame && (!t || tripFrame.dataset.url !== url)) {
+        if (current === 'view-trip') show('view-map');
+        tripFrame.remove();
+        frames.splice(frames.indexOf(tripFrame), 1);
+        const o = routeSelect && routeSelect.querySelector('option[value="view-trip"]');
+        if (o) o.remove();
+        tripFrame = tripWin = null;
+      }
+      if (routesLbl) routesLbl.textContent = t ? 'Route' : routesText;
+      if (!t || tripFrame) return;
+      tripFrame = document.createElement('iframe');
+      tripFrame.id = 'view-trip';
+      tripFrame.className = 'view';
+      tripFrame.title = 'Reis naar ' + t.label;
+      tripFrame.dataset.url = url;
+      tripFrame.src = url;
+      tripFrame.addEventListener('load', () => embed(tripFrame));
+      frames[0].after(tripFrame);
+      frames.push(tripFrame);
+      if (routeSelect) {
+        const o = document.createElement('option');
+        o.value = 'view-trip';
+        o.textContent = 'Reis naar ' + t.label;
+        routeSelect.insertBefore(o, routeSelect.firstChild);
+      }
+      if (location.hash === '#trip') show('view-trip');     // a reload keeps the route view
+    },
+    update(data) {
+      tripData = data;
+      try { if (tripWin && tripWin.tripUpdate) tripWin.tripUpdate(data); } catch (e) {}
+    },
+    ready(win) {       // the route view has loaded
+      tripWin = win;
+      if (tripData) this.update(tripData);
+    },
+  };
+
   tabMap.addEventListener('click', () => { closeMenus(); show('view-map'); });
   if (tabRoutes) {
     routeSelect.addEventListener('change', () => show(routeSelect.value));
     tabRoutes.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (document.body.classList.contains('mobile')) openMenu(routeMenu);
+      // on a trip: from the map straight to the trip's route; from there the list
+      if (tripFrame && current !== 'view-trip' && e.target !== routeSelect) { closeMenus(); show('view-trip'); }
+      else if (document.body.classList.contains('mobile')) openMenu(routeMenu);
       else if (e.target !== routeSelect) { closeMenus(); show(routeSelect.value); }
     });
   }

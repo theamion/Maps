@@ -10,6 +10,7 @@
     /logo.svg ...      the app's logo and icons (webapp/static/, STATIC_FILES)
     /api/traffic       jams, accidents and closures (webapp/traffic.py); ?lat=&lon= on a trip
     /api/trip          the trip: GET it (and the destinations), POST {"dest": key|null}
+    /trip-route?dest=  the route diagram of a destination, with the trip layer (webapp/triproute.py)
     POST /build        start a build (as after a commit)
 
 Only the standard library. Made to grow: a page is a function in PAGES.
@@ -22,6 +23,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -53,8 +55,42 @@ RELOAD = ('<style>#app-reload{position:fixed;z-index:50;top:calc(8px + env(safe-
           'location.href="/status"},700)});'
           'b.addEventListener("pointerup",function(){clearTimeout(t);if(!long)location.reload()});'
           'b.addEventListener("pointerleave",function(){clearTimeout(t)})})();</script>')
-STATIC_FILES = {'logo.svg', 'logo-app.svg', 'apple-touch-icon.png', 'favicon-32.png', 'favicon.ico',
+STATIC_FILES = {'trip-route.js', 'logo.svg', 'logo-app.svg', 'apple-touch-icon.png', 'favicon-32.png', 'favicon.ico',
                 'icon-192.png', 'icon-512.png', 'manifest.webmanifest'}
+
+
+TRIP_ROUTE_LOCK = threading.Lock()
+
+
+def trip_route(key):
+    """the route diagram of destination key for the latest build: made once
+    (through maps-capped, one at a time) and kept in the build's folder"""
+    build_dir = os.path.realpath(B.LATEST)
+    path = os.path.join(build_dir, f'trip-{key}.html')
+    with TRIP_ROUTE_LOCK:
+        if not os.path.exists(path):
+            prefix = [B.CAPPED] if os.path.exists(B.CAPPED) else []
+            env = dict(os.environ, PYTHONHASHSEED='0')
+            env.setdefault('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')   # for maps-capped's systemd-run
+            with open(path[:-5] + '.log', 'w') as log:
+                subprocess.run(prefix + ['nice', '-n', '5', sys.executable, '-m', 'webapp.triproute',
+                                         os.path.join(build_dir, 'maps.db'), key, path],
+                               cwd=B.REPO, env=env, timeout=300, check=True, stdout=log, stderr=subprocess.STDOUT)
+    with open(path, encoding='utf-8') as f:
+        page = f.read()
+    i = page.rindex('</body>')
+    return page[:i] + '<script src="/trip-route.js"></script>' + page[i:]
+
+
+def _prepare_trip_route(key):
+    """a new trip: its route diagram made now, not when it is first shown"""
+    try:
+        trip_route(key)
+    except (subprocess.SubprocessError, OSError) as e:
+        print(f'routeschema {key}: {e}', file=sys.stderr)
+
+
+TRAFFIC.on_trip = _prepare_trip_route
 
 
 def tailscale_ip(wait_s=300):
@@ -237,6 +273,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(TRAFFIC.state(lat, lon))
             if path == '/api/trip':
                 return self.send_json(TRAFFIC.trip_info())
+            if path == '/trip-route':
+                key = (parse_qs(urlsplit(self.path).query).get('dest') or [''])[0]
+                if not TRAFFIC._routes() or key not in TRAFFIC._routes().dest:
+                    return self.send_text('onbekende bestemming', 'text/plain', 404)
+                try:
+                    return self.send_text(trip_route(key))
+                except (subprocess.SubprocessError, OSError) as e:
+                    return self.send_text(f'routeschema niet gelukt: {html.escape(str(e))}', 'text/plain', 500)
             if path.startswith('/latest/'):
                 return self.build_file(B.LATEST, path[len('/latest/'):])
             if path.startswith('/builds/'):

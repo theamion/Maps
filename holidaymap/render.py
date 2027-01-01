@@ -2873,6 +2873,10 @@ def build_map(source=DEFAULT_DB, title="Holidays Schematic Map", tube_style_hier
       chip.style.background = trip ? '#2E7D32' : '#1B3A6B';
       tripBtn.classList.toggle('active', !!trip);
       tripBtn.title = trip ? 'Reis naar ' + trip.label + ' (andere bestemming of stoppen)' : 'Reis: bestemming kiezen';
+      try {{
+        if (window.parent.holidayTrip)
+          window.parent.holidayTrip.set(trip ? {{ url: '/trip-route?dest=' + encodeURIComponent(trip.dest), label: trip.label }} : null);
+      }} catch (e) {{}}
     }}
     function post(dest) {{
       fetch(tripUrl, {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify({{ dest: dest }}) }})
@@ -2910,7 +2914,11 @@ def build_map(source=DEFAULT_DB, title="Holidays Schematic Map", tube_style_hier
       let u = url;
       if (trip && lastGps) u += '?lat=' + lastGps.lat.toFixed(5) + '&lon=' + lastGps.lon.toFixed(5);
       loadedAt = lastGps;
-      fetch(u, {{ cache: 'no-store' }}).then(r => r.json()).then(d => {{ setTrip(d.trip); draw(d); }}).catch(() => {{}});
+      fetch(u, {{ cache: 'no-store' }}).then(r => r.json()).then(d => {{
+        setTrip(d.trip);
+        draw(d);
+        try {{ if (window.parent.holidayTrip) window.parent.holidayTrip.update(d); }} catch (e) {{}}
+      }}).catch(() => {{}});
     }}
     load();
     setInterval(load, 120000);

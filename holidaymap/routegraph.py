@@ -1006,6 +1006,8 @@ def render_graph(junctions, seg_by_pair, points_by_edge, node_x, node_lane, edge
         dist_label = f"{seg['distance_km']:.0f} km" if seg else ""
         svg_lines.append(
             f'<line class="road-line" x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+            # which segment, and its junction at (x1, y1): for the web app's traffic layer
+            + (f'data-eid="{seg["edge_id"]}" data-a="{u}" ' if seg else '') +
             f'stroke="{colour}" stroke-width="{width_px}" stroke-linecap="round">'
             f'<title>{canon} ({hierarchy}) {ju["name"]} → {jv["name"]} – {dist_label}</title></line>'
         )

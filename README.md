@@ -115,6 +115,11 @@ links all of them under **Weergave → Downloaden**.
   device sees it; `/api/trip`). On a trip the map shows that destination's
   routes and only the messages between the GPS position (placed on the route,
   within 15 km) and the destination, on the main route and the alternatives.
+  On a trip the Routes tab becomes **Route**: a tap swaps between the map
+  and the trip's route diagram (made by the server for that destination,
+  `webapp/triproute.py`, once per build, kept in the build's folder), which
+  shows the same messages, where we are, what is behind us (faded), the km
+  left and the arrival time. `#trip` in the address opens it directly.
   Time window: without a position everything that applies in the coming 12
   hours; with one, what applies when we get there (road km / 110 km/h plus
   the delays reported on the way, ± 30 minutes).

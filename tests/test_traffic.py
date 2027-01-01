@@ -86,5 +86,17 @@ class Datex(unittest.TestCase):
         self.assertIn('stilstaand verkeer', items[0]['text'])
 
 
+
+class TripRoute(unittest.TestCase):
+    def test_spec(self):
+        from webapp import triproute
+        s = triproute.spec('serfaus')            # its own tab in ROUTE_TABS
+        self.assertEqual((s['start'], s['to']), ('Vught', 'Serfaus'))
+        self.assertTrue(s['branches'])
+        s = triproute.spec('stmoritz')           # via and alternatives of the destination
+        self.assertEqual(s['via'], ['Fließ', 'Kajetansbrücke'])
+        self.assertEqual(s['branches'], [['Vught', 'Chur Süd', 'St. Moritz']])
+
+
 if __name__ == '__main__':
     unittest.main()
