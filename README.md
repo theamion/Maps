@@ -78,6 +78,14 @@ links all of them under **Weergave → Downloaden**.
 - **Before a commit** (`githooks/pre-commit`, on `main`): the data check
   (`tools/check_data_integrity.py`) and the tests; either failing stops the
   commit. That takes seconds.
+- **Three kinds of build**: *software only* - a commit that changes only
+  what the map is not made from (`webapp/`, `tests/`, `githooks/`,
+  `tools/publish.py`, `README.md`: `NOT_MAP_INPUTS` in `webapp/build.py`) builds
+  nothing; the post-commit restarts the web app's server if its Python changed,
+  and `webapp/static/` (the web app's part of the map: `app-map.js`,
+  `trip-route.js`) needs only a reload of the page. *Map rebuild* - any other
+  commit, or changed data, as below. *Build and publish* - on "met een push",
+  `tools/publish.py` (below).
 - **After a commit** (`githooks/post-commit`): the map is built on the Aspire,
   in the background, by `webapp/build.py` through the systemd user unit
   `maps-build.service`: one build at a time, and a commit made during a build
@@ -100,7 +108,9 @@ links all of them under **Weergave → Downloaden**.
   keeps this after a restart; off with `tailscale serve --https=443 off`).
 - **Traffic** (`webapp/traffic.py`, `/api/traffic`): jams, accidents and
   closures on the roads of the Gezinsvakantie routes, drawn on the web app's
-  map (🚧 button; tap a marker for the message). Sources: the Autobahn GmbH
+  map as a layer of its own (`webapp/static/app-map.js`, refreshed every two
+  minutes, no build; the buttons 📍 🚧 🧭 under the reload button; tap a
+  marker for the message, elsewhere to hide it). Sources: the Autobahn GmbH
   (verkehr.autobahn.de, free, no key, no published limit; asked with ETag),
   NDW (opendata.ndw.nu, CC0) and the Vlaams Verkeerscentrum (Modellicentie
   Gratis Hergebruik) - Belgium only when a route passes it. Austria (ASFINAG)
@@ -109,7 +119,7 @@ links all of them under **Weergave → Downloaden**.
   map was opened in the last 30 minutes. The public page has no traffic layer.
   Periods in the German messages ("02.01.27 20:00 bis zum 03.01.27 05:00")
   are read from the text.
-  Two modes, chosen with the 🧭 button or the chip at the top: **Overzicht**
+  Two modes, chosen with the 🧭 button: **Overzicht**
   (everything on the family routes) and **Reis naar ...** (a destination,
   kept on the server in `~/.local/share/holiday-map/trip.json` so every
   device sees it; `/api/trip`). On a trip the map shows that destination's

@@ -91,14 +91,20 @@ def builds(ok_only=False):
     return out
 
 
+# what the map is not made from: a commit that changes only these (and the
+# published map files) needs no build - the web app's own code included
+NOT_MAP_INPUTS = ('webapp/', 'tests/', 'githooks/', 'tools/publish.py', 'README.md', '.gitignore')
+
+
 def only_outputs_changed(old_sha, new_sha):
     """new_sha differs from old_sha only in the published map files (a
-    "met een push" commit): nothing to build"""
+    "met een push" commit) or in files the map is not made from
+    (NOT_MAP_INPUTS): nothing to build"""
     try:
         changed = git('diff', '--name-only', old_sha, new_sha).split()
     except subprocess.CalledProcessError:
         return False
-    return all(f in PUBLISHED for f in changed)
+    return all(f in PUBLISHED or f.startswith(NOT_MAP_INPUTS) for f in changed)
 
 
 def up_to_date(sha, digest):

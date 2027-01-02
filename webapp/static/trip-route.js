@@ -19,6 +19,10 @@
     + 'color:#1B3A6B;box-shadow:0 4px 14px rgba(0,0,0,.25)';
   document.body.appendChild(info);
   info.addEventListener('click', () => { info.style.display = 'none'; });
+  document.addEventListener('pointerdown', (e) => {
+    if (info.style.display === 'block' && !info.contains(e.target) && !(e.target.closest && e.target.closest('.tmark')))
+      info.style.display = 'none';
+  });
   const bar = document.createElement('div');
   bar.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top));z-index:20;'
     + 'padding:7px 14px;border-radius:18px;background:#2E7D32;color:#fff;font:600 14px/1.2 system-ui,sans-serif;'

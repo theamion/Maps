@@ -1,12 +1,24 @@
 #!/bin/sh
-# After every commit on main: build the map on this machine, in the
-# background (webapp/build.py through maps-build.service, one at a time;
-# a commit during a build is built right after it). The result is in the
-# web app: http://<tailscale address>:8771/ (builds: /status).
+# After every commit on main, one of three kinds of "build":
+#   software only   the commit changes only what the map is not made from
+#                   (webapp/, tests/, ... - NOT_MAP_INPUTS in webapp/build.py):
+#                   no map build; the web app's server is restarted if its
+#                   Python changed (webapp/static/ needs nothing: reload)
+#   map rebuild     anything else (holidaymap/, the data): the map is built in
+#                   the background (webapp/build.py through maps-build.service,
+#                   one at a time; a commit during a build is built right after)
+#   build + publish only on "met een push": tools/publish.py puts the built
+#                   map files in the public repo
+# The result is in the web app (builds: /status).
 branch=$(git symbolic-ref --short HEAD 2>/dev/null)
 [ "$branch" = "main" ] || exit 0
 [ -n "$XDG_RUNTIME_DIR" ] || export XDG_RUNTIME_DIR=/run/user/$(id -u)
-if systemctl --user start --no-block maps-build.service 2>/dev/null; then
+if git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -q '^webapp/.*\.py$'; then
+    systemctl --user restart maps-web.service 2>/dev/null && echo "post-commit: webapp-server herstart"
+fi
+if python3 -c "import sys; from webapp import build as B; sys.exit(0 if B.up_to_date(B.git('rev-parse', 'HEAD'), B.db_digest(B.os.path.join(B.REPO, 'maps.db'))) else 1)" 2>/dev/null; then
+    echo "post-commit: alleen software; de kaart hoeft niet opnieuw gebouwd te worden"
+elif systemctl --user start --no-block maps-build.service 2>/dev/null; then
     echo "post-commit: de kaart wordt gebouwd; volg het op /status in de webapp"
 else
     echo "post-commit: maps-build.service niet gevonden (bash webapp/install.sh); bouw met: python3 -m webapp.build" >&2

@@ -55,7 +55,7 @@ RELOAD = ('<style>#app-reload{position:fixed;z-index:50;top:calc(8px + env(safe-
           'location.href="/status"},700)});'
           'b.addEventListener("pointerup",function(){clearTimeout(t);if(!long)location.reload()});'
           'b.addEventListener("pointerleave",function(){clearTimeout(t)})})();</script>')
-STATIC_FILES = {'trip-route.js', 'logo.svg', 'logo-app.svg', 'apple-touch-icon.png', 'favicon-32.png', 'favicon.ico',
+STATIC_FILES = {'trip-route.js', 'app-map.js', 'logo.svg', 'logo-app.svg', 'apple-touch-icon.png', 'favicon-32.png', 'favicon.ico',
                 'icon-192.png', 'icon-512.png', 'manifest.webmanifest'}
 
 
